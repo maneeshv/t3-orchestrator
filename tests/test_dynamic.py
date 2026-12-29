@@ -291,3 +291,44 @@ def test_wire_launch_scope(monkeypatch):
         {"providerInstanceId": "fixture", "model": "default"},
         "id",
     )
+
+
+def test_read_only_lookup_after_restart(setup, monkeypatch):
+    c, restart = setup
+    reg = restart()
+    launch(reg, "a")
+    reg.tick()
+    key = c.sent[0][1].split()[2].rstrip(":")
+    reg = restart()
+    monkeypatch.setattr(reg, "sync", lambda *_: pytest.fail("unexpected sync"))
+    monkeypatch.setattr(
+        reg, "service", lambda *_: pytest.fail("unexpected ledger initialization")
+    )
+    before = reg.s.db.total_changes
+    assert reg.invoke("a", "lookup", key)["answer"]["untrusted_worker_text"] == "51"
+    assert reg.invoke("b", "lookup", key) == {"notice": None}
+    assert reg.s.db.total_changes == before
+    sub = restart().invoke("a", "list")["subscriptions"][0]
+    assert restart().invoke("a", "unsubscribe", sub["id"])["cancelled"]
+    assert reg.invoke("a", "lookup", key) == {"notice": None}
+
+
+def test_scoped_catalog_marks_only_lookup_read_only(monkeypatch):
+    import asyncio
+    import logging
+
+    from mcp.server.fastmcp import FastMCP
+
+    from t3_orchestrator.dynamic import serve_scoped
+
+    tools = {}
+
+    def capture(server, transport):
+        tools.update({t.name: t.annotations for t in asyncio.run(server.list_tools())})
+
+    monkeypatch.setattr(FastMCP, "run", capture)
+    monkeypatch.setattr(logging, "disable", lambda *_: None)
+    serve_scoped(None, "fixture")
+    assert tools["get_pending_results"].readOnlyHint is True
+    assert tools["launch_and_subscribe"] is None
+    assert [k for k, v in tools.items() if v] == ["get_pending_results"]
