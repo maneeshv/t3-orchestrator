@@ -159,7 +159,7 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGALRM, stop)
     signal.signal(signal.SIGTERM, stop)
-    signal.alarm(180)
+    signal.alarm(300)
     with isolated() as (root, cli, project, pid):
 
         def thread(*args):
@@ -232,8 +232,34 @@ if __name__ == "__main__":
             )
         assert x["worker"] != y["worker"] and launch(a, b) == x
         print("PASS distinct bound owners and cross-project launches", flush=True)
-        for value in ("109", "25"):
-            thread("send", x["worker"], "VALUE:" + value, "--wait")
+
+        def native(owner, value):
+            receipt = call(
+                owner["threadId"],
+                "t3_thread_send",
+                threadId=x["worker"],
+                message="VALUE:" + value,
+                mode="queue",
+            )
+            for _ in range(25):
+                view = thread("show", x["worker"])
+                if (
+                    view["thread"]["status"] == "completed"
+                    and view["thread"]["latestRunId"] == receipt["runId"]
+                ):
+                    break
+                time.sleep(0.2)
+            inputs = [
+                m
+                for m in view["messages"]
+                if m["role"] == "user" and m["runId"] == receipt["runId"]
+            ]
+            assert len(inputs) == 1 and inputs[0]["senderThreadId"] == owner["threadId"]
+
+        native(a, "109")
+        thread("send", x["worker"], "VALUE:private", "--wait")
+        native(b, "foreign")
+        native(a, "25")
         reg = registry(root)
         reg.tick()
         reg = registry(root)
@@ -258,7 +284,39 @@ if __name__ == "__main__":
         assert call(other, "get_pending_results", notice_id=keys[0]) == {"notice": None}
         print("PASS restart, delayed answers and isolation", flush=True)
         sub = call(first, "list_subscriptions")["subscriptions"][0]
-        assert sub["target"]["thread"] == x["worker"]
+        assert (
+            sub["target"]["thread"] == x["worker"] and sub["scope"] == "my_assignments"
+        )
+
+        def scope(owner, mode):
+            return call(
+                owner, "set_subscription_scope", subscription=sub["id"], scope=mode
+            )
+
+        assert scope(other, "all_activity") == {"state": "unavailable"}
+        assert scope(first, "all_activity")["scope"] == "all_activity"
+        thread("send", x["worker"], "VALUE:direct", "--wait")
+        native(b, "shared")
+        reg = registry(root)
+        for _ in range(3):
+            reg.tick()
+        keys = notices(first)
+        assert len(keys) == 5, keys
+        for k, value in zip(keys[-2:], ["direct", "shared"], strict=True):
+            assert (
+                call(first, "get_pending_results", notice_id=k)["answer"][
+                    "untrusted_worker_text"
+                ]
+                == value
+            )
+        assert scope(first, "my_assignments")["scope"] == "my_assignments"
+        assert call(first, "get_pending_results", notice_id=keys[-1]) == {
+            "notice": None
+        }
+        print(
+            "PASS owner-only native sends, excluded direct and foreign runs, opt-in and revocation",
+            flush=True,
+        )
         assert not call(other, "unsubscribe_thread", subscription=sub["id"])[
             "cancelled"
         ]

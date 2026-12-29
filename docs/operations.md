@@ -56,13 +56,26 @@ No secrets belong in client settings. Never run two ledgers for one route.
 
 ## Administrative tools
 
+New and legacy subscriptions default to `my_assignments`. The fixed
+`send_and_notify` receipt supplies run identity, including across servers.
+A native sender is eligible only on the same environment. Human activity,
+unattributed runs and mixed inputs are excluded by default. A manual
+`resolve` cannot manufacture an accepted sender receipt. For a shared
+worker, `subscribe_thread` and `watch_project` accept an explicit
+`scope="all_activity"` at creation. Repeated registration preserves the
+existing setting. An exact run watch still requires attribution unless
+explicitly created as all activity. The local operator dashboard retains
+historical metadata for recovery. MCP result lists and lookups recheck scope.
+
+
 | Tool | Arguments and behavior |
 | --- | --- |
 | subscribe_thread | `worker` alias for active and future runs. Optional `run_id` selects one exact recent run, including a completed run. Returns a subscription ID. |
 | watch_project | `environment` alias and exact `project` ID. Transactionally registers ongoing subscriptions for configured workers there. No discovery or automatic expansion to new threads. |
 | send_and_notify | `worker`, `message`, unique non-secret `request_id`. Starts a worker follow-up and watches its returned run. Repeat the identical request ID and message after a lost response. A changed message conflicts. |
+| set_subscription_scope | Pass an ongoing `subscription` ID and `scope` of `my_assignments` or `all_activity`. A change removes prior interests and starts with future runs. |
 | unsubscribe_thread | `subscription` ID. Cancels that interest and unsent notices with no remaining interest. Never interrupts a run or retracts an accepted message. |
-| list_subscriptions | Active per-run and ongoing watches with registration floors and snapshot checkpoints. |
+| list_subscriptions | Active per-run and ongoing watches with scopes, registration floors and snapshot checkpoints. |
 | get_pending_results | With no arguments, list outstanding notices, the latest 50 results and assignments, and worker routing IDs. Pass `notice_id` from a wake to retrieve that exact ledger entry and its target, even outside the recent window. A missing ID returns `{"notice":null}`. Use the run ID for a scoped T3 read. |
 | list_blockers | Input, scope, connectivity, delivery, gap and reconciliation state. |
 | status | Last completed tick (Unix seconds), stream cursors, result counts and blockers. Healthy means a recent tick with no blockers. A stopped daemon can look fresh for up to max(30 seconds, 3 intervals). |

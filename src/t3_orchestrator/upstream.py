@@ -238,6 +238,20 @@ class T3:
             },
         )
 
+    def provenance(self, target, before):
+        return self.rpc(
+            "tools/call",
+            "t3_thread_read",
+            {
+                "threadId": target.thread,
+                "view": "messages",
+                "limit": 100,
+                "maxCharsPerItem": 64,
+                "runLimit": 50,
+                **({"beforePosition": before} if before is not None else {}),
+            },
+        )
+
     def messages(self, target, before):
         return self.rpc(
             "tools/call",

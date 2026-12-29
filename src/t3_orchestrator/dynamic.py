@@ -18,6 +18,7 @@ from t3_orchestrator.answers import (
 )
 from t3_orchestrator.ledger import Ledger, digest, lock
 from t3_orchestrator.macos import verify_server
+from t3_orchestrator.privacy import Scope, visible
 from t3_orchestrator.service import Service
 from t3_orchestrator.upstream import Id, Target, Unavailable
 
@@ -109,8 +110,18 @@ class Registry:
     def routes(self, owner):
         return self.s.rows("SELECT * FROM routes WHERE owner=?", owner.thread)
 
+    def launch_runs(self, owner):
+        return {
+            (self.alias(owner, r["worker"]), r["run"])
+            for r in self.s.rows(
+                "SELECT worker,run FROM launches WHERE owner=? AND state='accepted'",
+                owner.thread,
+            )
+        }
+
     def refresh(self, owner):
         svc = self.service(owner)
+        svc.launched = self.launch_runs(owner)
         for row in self.routes(owner):
             alias = self.alias(owner, row["worker"])
             if svc is self.base and alias in self.fixed:
@@ -329,9 +340,21 @@ class Registry:
             row = db.execute(
                 "SELECT * FROM results WHERE id=?", (notice_id,)
             ).fetchone()
-        if row is None:
-            return {"notice": None}
-        alias = row["worker"]
+            if row is None:
+                return {"notice": None}
+            target = self.lookup_target(owner, row["worker"])
+            if target is None or not visible(
+                db, owner, target, self.client, row, self.launch_runs(owner)
+            ):
+                return {"notice": None}
+            return {
+                "notice": dict(row),
+                "target": target.model_dump(),
+                "answer": exact_answer(self.client, target, row, scoped=True),
+            }
+
+    def lookup_target(self, owner, alias):
+        pinned = owner == self.base.config.coordinator
         if pinned and alias in self.fixed:
             target = self.base.config.workers[alias]
         else:
@@ -345,15 +368,9 @@ class Registry:
                 None,
             )
             if route is None:
-                return {"notice": None}
+                return None
             target = self.target(route["worker"], route["project"])
-        return {
-            "notice": dict(row),
-            "target": target.model_dump(),
-            "answer": exact_answer(
-                self.base.clients[target.environment], target, row, scoped=True
-            ),
-        }
+        return target
 
     def invoke(self, caller, action, *args):
         try:
@@ -374,11 +391,16 @@ class Registry:
                     return self.watch(owner, *args)
                 if action == "unsubscribe":
                     return self.unsubscribe(owner, *args)
+                if action == "scope":
+                    return svc.set_scope(*args)
                 if action == "list":
                     return {
                         "subscriptions": [
                             {
-                                **row,
+                                "id": row["id"],
+                                "worker": row["worker"],
+                                "run": row["run"],
+                                "scope": row["scope"],
                                 "target": svc.config.workers[
                                     row["worker"]
                                 ].model_dump(),
@@ -407,7 +429,7 @@ def serve_scoped(registry, caller):
         message: Annotated[str, Field(min_length=1, max_length=32000)],
         request_id: Id,
     ) -> dict[str, object]:
-        """Launch an authorized independent local T3 thread and watch all its runs. Reuse request_id after disconnect."""
+        """Launch a local worker. Watch only your assignments by default. Reuse request_id after disconnect."""
         return registry.invoke(caller, "launch", project_id, title, message, request_id)
 
     @mcp.tool()
@@ -416,8 +438,13 @@ def serve_scoped(registry, caller):
         return registry.invoke(caller, "watch", worker_thread_id)
 
     @mcp.tool()
+    def set_subscription_scope(subscription: Id, scope: Scope) -> dict[str, object]:
+        """Change your ongoing watch going forward. all_activity includes private human and other agents' runs. A change retires old notices."""
+        return registry.invoke(caller, "scope", subscription, scope)
+
+    @mcp.tool()
     def list_subscriptions() -> dict[str, object]:
-        """List the current thread's subscriptions only."""
+        """List this thread's watches and scopes. Default my_assignments. Use set_subscription_scope for all_activity."""
         return registry.invoke(caller, "list")
 
     @mcp.tool()

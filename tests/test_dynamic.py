@@ -53,7 +53,7 @@ class Local:
             items=[],
         )
 
-    def end(self, thread, text):
+    def end(self, thread, text, sender=None):
         v = self.views[thread]
         n = len(v["recentRuns"]) + 1
         run = f"{thread}-{n}"
@@ -61,8 +61,21 @@ class Local:
         v["recentRuns"].append(dict(ordinal=n, status="completed", runId=run))
         v["items"].append(
             dict(
+                type="user_message",
+                position=2 * n - 1,
+                runId=run,
+                createdBy="agent",
+                creationSource="mcp",
+                visibility="local",
+                sourceThreadId=thread,
+                status="completed",
+                senderThreadId=sender,
+            )
+        )
+        v["items"].append(
+            dict(
                 type="assistant_message",
-                position=n,
+                position=2 * n,
                 runId=run,
                 text=text,
                 createdBy="agent",
@@ -85,6 +98,9 @@ class Local:
 
     def origin(self, thread):
         return self.views[thread]
+
+    def provenance(self, target, before):
+        return self.read(target) | {"hasMore": False}
 
     def messages(self, target, before):
         return self.read(target)
@@ -146,7 +162,7 @@ def test_isolated_owners_and_restart(setup):
     assert a == launch(reg, "a") and len(set(c.launches)) == 2
     assert a["worker"] != b["worker"]
     for answer in ["109", "25"]:
-        c.end(a["worker"], answer)
+        c.end(a["worker"], answer, "a")
     c.identify("a").update(status="running")
     reg.tick()
     assert [p[0] for p in c.sent] == ["b"]
@@ -275,7 +291,7 @@ def test_scoped_resume_after_optout(setup):
     assert reg.invoke("a", "watch", worker)["state"] == "subscribed"
     reg.tick()
     assert not c.sent
-    c.end(worker, "current")
+    c.end(worker, "current", "a")
     reg.tick()
     assert len(c.sent) == 1
 
@@ -519,3 +535,212 @@ def test_manual_config_still_requires_fixed_routes():
             environments=env,
             workers={"w": {"environment": "local", "project": "p", "thread": "b"}},
         )
+
+
+def notice_keys(c):
+    return [message.split()[2].rstrip(":") for _, message in c.sent]
+
+
+def test_interleaved_activity_and_scope_boundary(setup):
+    c, restart = setup
+    reg = restart()
+    receipt = launch(reg, "a")
+    w = receipt["worker"]
+    sub = reg.invoke("a", "list")["subscriptions"][0]
+    assert sub["scope"] == "my_assignments"
+    c.end(w, "human")
+    c.views[w]["items"][-2].update(createdBy="user", creationSource="desktop")
+    c.end(w, "external")
+    c.end(w, "third", "b")
+    c.end(w, "owner", "a")
+    for _ in range(3):
+        restart().tick()
+    keys = notice_keys(c)
+    assert [
+        reg.invoke("a", "lookup", k)["answer"]["untrusted_worker_text"] for k in keys
+    ] == ["51", "owner"]
+    assert reg.invoke("b", "scope", sub["id"], "all_activity") == {
+        "state": "unavailable"
+    }
+    assert reg.invoke("a", "scope", sub["id"], "invalid") == {"state": "unavailable"}
+    assert (
+        reg.invoke("a", "scope", sub["id"], "all_activity")["scope"] == "all_activity"
+    )
+    assert launch(restart(), "a") == receipt
+    c.end(w, "shared", "b")
+    # Duplicate mode requests do not reset the floor or consume waiting work.
+    assert (
+        restart().invoke("a", "scope", sub["id"], "all_activity")["scope"]
+        == "all_activity"
+    )
+    restart().tick()
+    assert len(c.sent) == 3
+    key = notice_keys(c)[-1]
+    assert (
+        restart().invoke("a", "lookup", key)["answer"]["untrusted_worker_text"]
+        == "shared"
+    )
+    c.identify("a").update(status="running")
+    c.end(w, "busy")
+    reg = restart()
+    reg.tick()
+    old = reg.services["a"].store.pending()[0]["id"]
+    assert (
+        reg.invoke("a", "scope", sub["id"], "my_assignments")["scope"]
+        == "my_assignments"
+    )
+    c.identify("a").update(status="completed")
+    for k in (old, key):
+        assert restart().invoke("a", "lookup", k) == {"notice": None}
+    restart().tick()
+    assert len(c.sent) == 3
+    assert (
+        reg.invoke("a", "scope", sub["id"], "all_activity")["scope"] == "all_activity"
+    )
+    restart().tick()
+    assert len(c.sent) == 3 and reg.invoke("a", "lookup", key) == {"notice": None}
+    assert reg.invoke("a", "unsubscribe", sub["id"])["cancelled"]
+    assert launch(reg, "a") == receipt and not reg.invoke("a", "list")["subscriptions"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["failed", "cancelled", "interrupted", "rolled_back", "needs_input", "closed"],
+)
+@pytest.mark.parametrize(
+    "mode,sender,expected",
+    [
+        ("my_assignments", "a", True),
+        ("my_assignments", "b", False),
+        ("my_assignments", None, False),
+        ("all_activity", None, True),
+    ],
+)
+def test_scope_on_every_outcome(setup, outcome, mode, sender, expected):
+    c, restart = setup
+    reg = restart()
+    worker = launch(reg, "a")["worker"]
+    reg.tick()
+    sub = reg.invoke("a", "list")["subscriptions"][0]
+    reg.invoke("a", "scope", sub["id"], mode)
+    rid = c.end(worker, "data", sender)
+    v = c.views[worker]
+    v["recentRuns"][-1]["status"] = (
+        outcome if outcome not in ("needs_input", "closed") else "running"
+    )
+    if outcome == "needs_input":
+        v["thread"].update(activeRunId=rid, pendingRequestCount=1)
+    if outcome == "closed":
+        v["thread"].update(archived=True, latestRunId=rid)
+    reg = restart()
+    reg.tick()
+    assert len(c.sent) == 1 + int(expected)
+    if expected:
+        assert outcome in c.sent[-1][1]
+    else:
+        assert not reg.services["a"].store.rows(
+            "SELECT 1 FROM results WHERE run=?", rid
+        )
+        assert not reg.services["a"].store.rows(
+            "SELECT 1 FROM blockers WHERE id LIKE 'input:%' OR id LIKE 'closed:%'"
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"createdBy": "user"},
+        {"creationSource": "provider"},
+        {"senderThreadId": "b"},
+        {"sourceThreadId": "other"},
+        {"visibility": "inherited"},
+        {"status": "failed"},
+        {"runId": "other"},
+    ],
+)
+def test_receipt_cannot_override_conflicting_sender(setup, change):
+    c, restart = setup
+    reg = restart()
+    w = launch(reg, "a")["worker"]
+    c.views[w]["items"][0].update(change)
+    reg.tick()
+    assert not c.sent
+
+
+def test_mixed_run_revokes_pending_and_delivered_lookup(setup):
+    c, restart = setup
+    reg = restart()
+    w = launch(reg, "a")["worker"]
+    reg.tick()
+    key = notice_keys(c)[0]
+    v = c.views[w]
+    v["items"].append(dict(v["items"][0], position=3, senderThreadId="b"))
+    assert reg.invoke("a", "lookup", key) == {"notice": None}
+    v["items"].pop()
+    c.identify("a").update(status="running")
+    c.end(w, "data", "a")
+    reg.tick()
+    pending = reg.services["a"].store.pending()[0]
+    v["items"].append(dict(v["items"][-2], position=5, createdBy="user"))
+    c.identify("a").update(status="completed")
+    restart().tick()
+    assert len(c.sent) == 1 and reg.invoke("a", "lookup", pending["id"]) == {
+        "notice": None
+    }
+
+
+def test_default_migration_hides_historical_unattributed_runs(setup):
+    c, restart = setup
+    reg = restart()
+    w = launch(reg, "a")["worker"]
+    reg.tick()
+    svc = reg.services["a"]
+    sub = svc.store.subscriptions()[0]
+    # Reconstruct the previous six-column schema and its broad interests.
+    with svc.store.db:
+        svc.store.sql("UPDATE subscriptions SET scope='all_activity'")
+    c.end(w, "secret", "b")
+    reg.tick()
+    c.identify("a").update(status="running")
+    c.end(w, "secret2")
+    reg.tick()
+    old = svc.store.pending()[0]["id"]
+    keys = notice_keys(c)
+    with svc.store.db:
+        svc.store.sql("ALTER TABLE subscriptions DROP COLUMN scope")
+    c.identify("a").update(status="completed")
+    reg = restart()
+    reg.tick()
+    current = reg.invoke("a", "list")["subscriptions"][0]
+    assert current["id"] == sub["id"] and current["scope"] == "my_assignments"
+    assert notice_keys(c) == keys and len(keys) == 2
+    for k in (old, keys[-1]):
+        assert reg.invoke("a", "lookup", k) == {"notice": None}
+    assert reg.invoke("a", "lookup", keys[0])["answer"]["untrusted_worker_text"] == "51"
+    assert [r["id"] for r in reg.services["a"].result_view()["recent"]] == keys[:1]
+    assert not reg.services["a"].store.pending()
+
+
+def test_mixed_across_pages_and_incomplete_history(setup):
+    c, restart = setup
+    reg = restart()
+    worker = launch(reg, "a")["worker"]
+    view = c.views[worker]
+
+    def page(target, before):
+        if before is None:
+            return view | {"hasMore": True, "earlierPosition": 1}
+        assert before == 1
+        return view | {
+            "items": [dict(view["items"][0], position=0, createdBy="user")],
+            "hasMore": False,
+        }
+
+    c.provenance = page
+    reg.tick()
+    assert not c.sent
+    c.provenance = lambda target, before: view | {"hasMore": True, "earlierPosition": 1}
+    reg.tick()
+    assert not c.sent and reg.services["a"].store.rows(
+        "SELECT 1 FROM blockers WHERE id LIKE 'read:%'"
+    )

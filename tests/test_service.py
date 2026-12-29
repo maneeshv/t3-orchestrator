@@ -33,6 +33,9 @@ class Fake:
         )
         return {"thread": t | self.overrides, "recentRuns": self.runs[-50:]}
 
+    def provenance(self, target, before):
+        return self.read(target) | {"items": [], "hasMore": False}
+
     def poll(self, name, threads, cursor):
         if self.offline:
             raise Unavailable()
@@ -105,7 +108,7 @@ def test_defer(service, change):
     assert service.assign("owner", "hello", "one")["state"] == "deferred"
     assert not w.calls
     w.overrides = {}
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     c.overrides = change
     w.end()
     service.tick()
@@ -159,13 +162,14 @@ def test_unknown_assignment(service):
     w.end()
     resolve(service, "assignments:one", "run1")
     service.tick()
-    assert len(c.calls) == 1
+    # Manual confirmation is not an upstream sender receipt.
+    assert not c.calls
     assert "message" not in json.dumps(service.store.dashboard(5))
 
 
 def test_unknown_notice(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.end()
     c.uncertain = True
     service.tick()
@@ -194,7 +198,7 @@ def test_crash_and_lock(service):
 
 def test_retention_and_disconnect(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.offline = True
     service.tick()
     assert not service.store.status(1)["healthy"]
@@ -212,8 +216,8 @@ def test_retention_and_disconnect(service):
 def test_exact_and_cancel(service):
     c, w = service.clients.values()
     w.end()
-    sub = service.subscribe("owner")
-    exact = service.subscribe("owner", "run1")
+    sub = service.subscribe("owner", scope="all_activity")
+    exact = service.subscribe("owner", "run1", "all_activity")
     assert service.project("other", "q") == [sub]
     with pytest.raises(ValueError):
         service.project("local", "q")
@@ -231,7 +235,7 @@ def test_exact_and_cancel(service):
 
 def test_input_and_resolution(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.overrides = {"activeRunId": "run1", "pendingRequestCount": 1}
     service.tick()
     assert "needs_input" in c.calls[0][1]
@@ -245,7 +249,7 @@ def test_input_and_resolution(service):
 
 def test_replay(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     service.tick()
     w.end("cancelled")
     name = "thread.run_settled"
@@ -268,7 +272,7 @@ def test_replay(service):
 
 def test_closed(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.overrides = {"archived": True}
     service.tick()
     assert "closed" in c.calls[0][1]
@@ -276,7 +280,7 @@ def test_closed(service):
 
 def test_permission_episodes(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     for value in [1, 1, 0, 1]:
         w.overrides = {"pendingRequestCount": value, "activeRunId": "run1"}
         service.last_scan.clear()
@@ -286,9 +290,9 @@ def test_permission_episodes(service):
 
 def test_cancelled_interest_does_not_drop_overlapping_watch(service):
     c, w = service.clients.values()
-    sub = service.subscribe("owner")
+    sub = service.subscribe("owner", scope="all_activity")
     w.end()
-    service.subscribe("owner", "run1")
+    service.subscribe("owner", "run1", "all_activity")
     c.overrides = {"status": "waiting"}
     service.tick()
     service.unsubscribe(sub)
@@ -301,18 +305,18 @@ def test_cancelled_interest_does_not_drop_overlapping_watch(service):
 def test_durable_scan_on_new_exact_watch(service):
     c, w = service.clients.values()
     w.end()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     service.tick()
     another = Service(service.config, Ledger(service.store.path, service.config))
     another.clients = service.clients
-    another.subscribe("owner", "run1")
+    another.subscribe("owner", "run1", "all_activity")
     service.tick()
     assert len(c.calls) == 1
 
 
 def test_moved_source_is_quarantined(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.end()
     c.overrides = {"status": "running"}
     service.tick()
@@ -341,7 +345,7 @@ def test_queue_only_and_ambiguous_reply(service, monkeypatch):
 
 def test_crash_at_external_boundary(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.end()
 
     def crash(*args):
@@ -359,7 +363,7 @@ def test_crash_at_external_boundary(service):
 
 def test_delivered_notice_lookup_beyond_window(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     for _ in range(51):
         w.end()
         service.last_scan.clear()
@@ -375,7 +379,7 @@ def test_delivered_notice_lookup_beyond_window(service):
 @pytest.mark.parametrize("scan_before_delivery", [True, False])
 def test_superseded_question(service, scan_before_delivery):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     c.overrides = {"status": "running"}
     w.overrides = {
         "activeRunId": "r",
@@ -399,7 +403,7 @@ def test_superseded_question(service, scan_before_delivery):
 @pytest.mark.parametrize("flag", ["archived", "settled"])
 def test_reopened_before_delivery(service, flag):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     c.overrides = {"status": "running"}
     w.overrides = {flag: True, "latestRunId": "r"}
     service.tick()
@@ -417,7 +421,7 @@ def test_reopened_before_delivery(service, flag):
 
 def test_question_ids_override_zero_count(service):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     w.overrides = {
         "activeRunId": "r",
         "pendingRequestCount": 0,
@@ -430,7 +434,7 @@ def test_question_ids_override_zero_count(service):
 
 def answers(service, monkeypatch):
     c, w = service.clients.values()
-    service.subscribe("owner")
+    service.subscribe("owner", scope="all_activity")
     items = []
     for i, text in enumerate(["51", "109", "25"], 1):
         w.end()
@@ -518,7 +522,9 @@ def test_mac_initial_floor(service):
     w.end()
     bootstrap(service)
     service.tick()
-    assert not c.calls and service.store.subscriptions()[0]["floor"] == 1
+    sub = service.store.subscriptions()[0]
+    assert not c.calls and sub["floor"] == 1 and sub["scope"] == "my_assignments"
+    service.set_scope(sub["id"], "all_activity")
     w.end()
     bootstrap(service)
     service.last_scan.clear()
@@ -527,3 +533,51 @@ def test_mac_initial_floor(service):
     service.unsubscribe(service.store.subscriptions()[0]["id"])
     bootstrap(service)
     assert not service.store.subscriptions()
+
+
+def test_fixed_default_and_explicit_scope(service):
+    c, w = service.clients.values()
+    key = service.project("other", "q")[0]
+    assert service.store.subscriptions()[0]["scope"] == "my_assignments"
+    assert service.subscribe("owner", scope="all_activity") == key
+    w.end()
+    service.tick()
+    assert not c.calls
+    service.set_scope(key, "all_activity")
+    w.end()
+    service.tick()
+    assert len(c.calls) == 1 and "run_id=run2" in c.calls[0][1]
+    notice = service.result_view()["recent"][0]["id"]
+    w.overrides = {"projectId": "moved"}
+    assert service.set_scope(key, "my_assignments")["scope"] == "my_assignments"
+    assert service.lookup(notice) == {"notice": None}
+    assert not service.result_view()["recent"]
+    with pytest.raises(Unavailable):
+        service.set_scope(key, "all_activity")
+
+
+def test_same_thread_id_in_other_environment_is_not_owner(service):
+    c, w = service.clients.values()
+    w.end()
+    w.provenance = lambda t, b: (
+        w.read(t)
+        | dict(
+            hasMore=False,
+            items=[
+                dict(
+                    type="user_message",
+                    position=1,
+                    createdBy="agent",
+                    creationSource="mcp",
+                    visibility="local",
+                    status="completed",
+                    sourceThreadId=t.thread,
+                    runId="run1",
+                    senderThreadId="coordinator",
+                )
+            ],
+        )
+    )
+    service.subscribe("owner", "run1")
+    service.tick()
+    assert not c.calls and not service.store.subscriptions()

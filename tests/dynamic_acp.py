@@ -39,13 +39,15 @@ def invoke(spec, action):
         )
         rpc("notifications/initialized", {}, None)
         names = {t["name"] for t in rpc("tools/list", {}, 2)["tools"]}
-        assert names == {
-            "launch_and_subscribe",
-            "list_subscriptions",
-            "subscribe_thread",
-            "unsubscribe_thread",
-            "get_pending_results",
-        }
+        if spec["name"] == "orchestration":
+            assert names == {
+                "set_subscription_scope",
+                "launch_and_subscribe",
+                "list_subscriptions",
+                "subscribe_thread",
+                "unsubscribe_thread",
+                "get_pending_results",
+            }
         name, args = json.loads(action)
         r = rpc("tools/call", dict(name=name, arguments=args), 3)
         return r.get("structuredContent") or json.loads(r["content"][0]["text"])
@@ -89,11 +91,13 @@ for line in sys.stdin:
         if "CALL:" in prompt:
             try:
                 action = prompt.rsplit("CALL:", 1)[1].splitlines()[0]
-                reply = json.dumps(
-                    invoke(
-                        next(x for x in servers if x["name"] == "orchestration"), action
-                    )
+                name = (
+                    "t3-code"
+                    if json.loads(action)[0] == "t3_thread_send"
+                    else "orchestration"
                 )
+                server = next(x for x in servers if x["name"] == name)
+                reply = json.dumps(invoke(server, action))
             except Exception as exc:
                 reply = json.dumps({"error": type(exc).__name__})
         elif "VALUE:" in prompt:

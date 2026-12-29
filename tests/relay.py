@@ -79,7 +79,7 @@ class FixtureClient:
         )
 
     def origin(self, thread):
-        result = self.thread("show", thread)
+        result = self.thread("show", thread, "--messages", "100")
         items = [
             dict(position=i, type=m["role"] + "_message", **m)
             for i, m in enumerate(result["messages"])
@@ -92,6 +92,14 @@ class FixtureClient:
 
     def read(self, target):
         return self.origin(target.thread)
+
+    def provenance(self, target, before):
+        view = self.read(target)
+        for item in view["items"]:
+            item.update(
+                sourceThreadId=target.thread, visibility="local", status="completed"
+            )
+        return view | {"hasMore": False}
 
     def messages(self, target, before):
         return self.read(target)

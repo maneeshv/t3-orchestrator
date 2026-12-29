@@ -54,6 +54,17 @@ class Ledger:
         self.db.executescript(SCHEMA)
         binding = digest(config.model_dump(exclude={"interval"}))
         with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            if "scope" not in {
+                r["name"] for r in self.sql("PRAGMA table_info(subscriptions)")
+            }:
+                self.sql(
+                    "ALTER TABLE subscriptions ADD COLUMN scope TEXT NOT NULL DEFAULT 'my_assignments' CHECK(scope IN ('my_assignments','all_activity'))"
+                )
+                # Do not backfill older runs when upgrading an existing watch.
+                self.sql(
+                    "UPDATE subscriptions SET floor=max(floor,checkpoint) WHERE run IS NULL AND state='active'"
+                )
             self.sql(
                 "INSERT INTO settings SELECT ?, NULL WHERE NOT EXISTS (SELECT 1 FROM settings)",
                 (binding,),

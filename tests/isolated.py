@@ -281,6 +281,7 @@ def client(env, args):
             "unsubscribe_thread",
             "watch_project",
             "list_blockers",
+            "set_subscription_scope",
             "list_subscriptions",
             "send_and_notify",
             "status",
@@ -359,8 +360,22 @@ thread="{w["threadId"]}"
             sub = call("watch_project", environment="other", project=w["projectId"])[
                 "subscriptions"
             ][0]
-            assert call("subscribe_thread", worker="owner")["subscription"] == sub
-            assert call("list_subscriptions")["result"][0]["id"] == sub
+            assert (
+                call("subscribe_thread", worker="owner", scope="all_activity")[
+                    "subscription"
+                ]
+                == sub
+            )
+            listed = call("list_subscriptions")["result"][0]
+            assert listed["id"] == sub and listed["scope"] == "my_assignments"
+            for scope in ("all_activity", "my_assignments"):
+                assert (
+                    call("set_subscription_scope", subscription=sub, scope=scope)[
+                        "scope"
+                    ]
+                    == scope
+                )
+                assert call("list_subscriptions")["result"][0]["scope"] == scope
             assert [b["id"] for b in call("list_blockers")["result"]] == ["scan:owner"]
 
             def send(n):
@@ -438,7 +453,9 @@ thread="{w["threadId"]}"
             assert call("subscribe_thread", worker="owner", run_id=first["run"])[
                 "subscription"
             ]
-            assert call("subscribe_thread", worker="owner")["subscription"]
+            assert call("subscribe_thread", worker="owner", scope="all_activity")[
+                "subscription"
+            ]
         with process("daemon", env, args):
             with client(env, args) as call:
                 until(lambda: len(call("list_subscriptions")["result"]) == 1)

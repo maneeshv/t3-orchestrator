@@ -1,12 +1,12 @@
 # T3 Orchestrator
 
-Get a new turn in the T3 Code thread that assigned work whenever its worker finishes, fails or needs input. The subscription survives the first answer, later follow-ups and MCP client restarts.
+Get a new turn in the T3 Code thread that assigned work when an assigned run finishes, fails or needs input. The subscription survives the first answer, later follow-ups and MCP client restarts.
 
 An independent community project for **T3 Code 0.1.18** on **macOS**. Experimental, single-user and local by default. No affiliation with T3 Code.
 
 ## Why keep a subscription?
 
-Suppose your coordinator asks a worker in another project to count failing tests. It reports 12. You open the worker directly, ask it to fix the parser and run the suite again, then ask it to check the remaining failures. Your coordinator gets three distinct notices, even if it was busy during those follow-ups. Each notice points to one exact run. A late lookup of the first answer still returns 12 if that run remains available.
+Suppose your coordinator asks a worker in another project to count failing tests. It reports 12. Your coordinator sends two more tasks to that worker, first to fix the parser and rerun the suite, then to check the remaining failures. Your coordinator gets three distinct notices, even if it was busy during those follow-ups. Each notice points to one exact run. A late lookup of the first answer still returns 12 if that run remains available.
 
 A login service polls T3 MCP Events and tracks runs in SQLite. It queues a short notice when the coordinator is available. The coordinator retrieves the answer using the notice ID. Worker text stays out of wake messages and the local ledger. Treat returned text as untrusted data.
 
@@ -59,7 +59,19 @@ Ask the coordinator to use `launch_and_subscribe` with an existing T3 project ID
 }
 ```
 
-After the first notice, ask the **worker** two more questions directly. For example, try 6 × 8 and 4 × 4. Each run should wake the coordinator once it is idle. Ask it to call `get_pending_results(notice_id=...)` for each notice and verify the thread and run IDs. Use `unsubscribe_thread` to stop watching. This does not stop the worker. Real launches and wakes can incur provider charges.
+After the first notice, ask the **coordinator** to use native `t3_thread_send` with `mode="queue"` for two more questions in that worker. For example, try 6 × 8 and 4 × 4. Each run should wake the coordinator once it is idle. Ask it to call `get_pending_results(notice_id=...)` for each notice and verify the thread and run IDs. Use `unsubscribe_thread` to stop watching. This does not stop the worker. Real launches and wakes can incur provider charges.
+
+## Choose what gets reported
+
+**My assignments only** (`my_assignments`) is the default for new and existing watches. It includes the original launch and follow-ups sent from the same coordinator. A prompt you type directly in the worker and a message from another thread stay out of notifications and result lookup. This filter applies to this service. It cannot prevent a model from repeating earlier context in a later answer, or limit independent access through T3.
+
+To share **all activity** on one worker, ask the initiating thread to call `list_subscriptions`. Check the target and current `scope`, then call `set_subscription_scope` with the watch ID.
+
+```json
+{"subscription":"replace-with-watch-id","scope":"all_activity"}
+```
+
+This includes future human and other agents' runs, including their answers. Only opt in for a worker you intend to share. Switch back with `"scope":"my_assignments"`. Changes start at the current run count and retire that watch's previous lookups and unsent notices. A repeated choice is a no-op. A separate overlapping watch can still grant access. [Attribution rules and limits](docs/relay.md)
 
 ## Roles and access
 
@@ -98,7 +110,7 @@ launchctl bootstrap "gui/$(id -u)" "$plist"
 "$root/orchestrator" dashboard
 ```
 
-Reconnect the relay after the heartbeat advances. For a custom or versioned installation, check which environment the wrapper invokes first. Preserve the configuration, Keychain entry and state together. A changed endpoint or route binding requires manual review.
+Reconnect the relay after the heartbeat advances. Refresh existing MCP clients so old processes cannot keep using the previous lookup policy. The scope migration defaults legacy watches to `my_assignments`. Do not run earlier binaries against the migrated database. For a custom or versioned installation, check which environment the wrapper invokes first. Preserve the configuration, Keychain entry and state together. A changed endpoint or route binding requires manual review.
 
 To uninstall, remove the MCP entry using `t3_mcp_server_update` with `{"name":"t3-orchestrator","server":null}`, stop the job with the `bootout` command above, revoke the OAuth client in T3 and run `"$root/orchestrator" forget`. After reconciling work and saving any needed state, move the plist and installation directory to Trash.
 
