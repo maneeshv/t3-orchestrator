@@ -79,8 +79,11 @@ The wrapper checks the direct parent against the local T3 runtime PID, app
 executable, listener and version, requires pipe/socket stdio, and pins that
 thread at process startup. The server verifies the thread's current project,
 mode and lineage against T3. Fork initiators use their own IDs. Subagents,
-moved or read-only threads, plan mode, and runtime levels other than
-approval-required are rejected. Eager launches, indirect shells and
+moved or read-only threads and plan mode are rejected. Coordinators must use
+default interaction with Approval-required, Auto or Full Access. Auto-accept-edits
+is a different mode and is excluded. A worker must remain approval-required
+with default interaction. A changed worker mode blocks delivery and exact
+answer access. Launches never inherit elevated permissions. Eager launches, indirect shells and
 providers bypassing the relay are unsupported. This is an OS process trust
 boundary on a single-user machine. It cannot protect against arbitrary code
 running with the operator's filesystem and Keychain privileges.
@@ -100,7 +103,7 @@ Run `uv run --frozen python tests/dyn.py` on macOS for a disposable two-project
 test of T3's actual lazy stdio relay with scripted ACP. The fixture adapts
 the isolated CLI for upstream reads, launches and sends and forces snapshot
 reconciliation. It does not use OAuth, live settings or personal threads.
-The fixture verifies two owners, follow-ups, restart, exact delayed answers,
+The fixture verifies all three coordinator modes and worker restrictions, follow-ups, restart, exact delayed answers,
 cross-owner denial, private control and opt-out. Fork handling and production
 launch payloads are covered offline. Browser consent and effective external
 OAuth permissions need separate verification.
@@ -111,7 +114,8 @@ For a fresh install, copy the example privately, set one local endpoint to
 the running T3 Code (Beta) loopback MCP URL and set its `token_env` to the
 reserved value `T3_TOKEN_MAC_KEYCHAIN`. This selects Keychain instead of
 environment variables. Configure only the approved worker and coordinator
-IDs. All must be independent, idle and approval-required at first activation.
+IDs. At first activation all must be independent and idle. The coordinator
+must meet the mode rules above. Workers remain approval-required.
 From the checkout run `./install-macos.sh /absolute/private/config.toml`.
 The installer uses UV with the frozen lockfile in a private non-editable
 environment. It refuses to overwrite an existing installation.
@@ -125,8 +129,22 @@ app="$HOME/Library/Application Support/T3Orchestrator/orchestrator"
 ```
 
 With T3 running, sign in to T3 in the browser if necessary and approve
-**T3 Orchestrator** with **approval-required** access. This is a user
-decision. The helper uses authorization code with S256 PKCE, a five-minute
+**T3 Orchestrator** only at a level you are willing to grant. Approval-required
+covers standard coordinators. Auto requires at least Auto, and Full Access
+requires Full Access. A broader grant affects the entire OAuth client and
+can exceed the local route list. Choosing a lower coordinator mode is an
+alternative to granting more access.
+
+Before queueing a wake, the Keychain client checks the T3 0.1.18 session
+metadata for operate scope and the runtime ceiling in memory. This check
+can only defer work. T3 enforces the actual grant, policy and current mode.
+A missing or low ceiling leaves the result pending with an OAuth blocker.
+After a user-approved grant change or a lower coordinator mode, the next
+tick rechecks before sending. An error after a write starts still leaves
+the result unknown and requires manual reconciliation. No grant changes
+happen automatically.
+
+Authorization is interactive. The helper uses authorization code with S256 PKCE, a five-minute
 loopback callback, and Security.framework to save the bearer in the login
 Keychain under local.t3-orchestrator. No token goes into the plist or config.
 If the browser requires a code, complete T3's own approval UI privately.

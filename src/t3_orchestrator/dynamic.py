@@ -10,7 +10,12 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter
 
-from t3_orchestrator.answers import check_target, exact_answer
+from t3_orchestrator.answers import (
+    check_coordinator_mode,
+    check_target,
+    check_worker_mode,
+    exact_answer,
+)
 from t3_orchestrator.ledger import Ledger, digest, lock
 from t3_orchestrator.macos import verify_server
 from t3_orchestrator.service import Service
@@ -53,11 +58,7 @@ def validate_owner(owner, t):
     if fork:
         t = {**t, "relationshipToParent": None, "parentThreadId": None}
     check_target(owner, t)
-    if (
-        t.get("runtimeMode") != "approval-required"
-        or t.get("interactionMode") != "default"
-    ):
-        raise Unavailable()
+    check_coordinator_mode(t)
 
 
 class Registry:
@@ -189,6 +190,9 @@ class Registry:
             worker = self.target(result["threadId"], result["projectId"])
             if worker.project != project or not result["runId"]:
                 raise Unavailable()
+            actual = self.client.identify(worker.thread)
+            check_target(worker, actual)
+            check_worker_mode(actual)
             with self.s.db:
                 self.insert(owner, worker, 0)
                 self.s.sql(
@@ -226,7 +230,8 @@ class Registry:
         t = self.client.identify(thread)
         worker = self.target(thread, t["projectId"])
         check_target(worker, t)
-        if t.get("runtimeMode") != "approval-required" or t["archived"] or t["settled"]:
+        check_worker_mode(t)
+        if t["archived"] or t["settled"]:
             raise Unavailable()
         # Explicit private opt-in and returning watches never replay old history.
         floor = t["runCount"]
@@ -267,6 +272,14 @@ class Registry:
                 del svc.config.workers[name]
         return svc
 
+    @staticmethod
+    def owner_blocker(svc):
+        blockers = svc.store.status(svc.config.interval)["blockers"]
+        for blocker in blockers:
+            if blocker["id"] == "coordinator" and blocker["reason"].startswith("OAuth"):
+                return blocker["reason"]
+        return "owner has blockers" if blockers else None
+
     def tick(self, *, include_base=True):
         if include_base:
             self.sync(self.base.config.coordinator)
@@ -283,10 +296,7 @@ class Registry:
                 with self.s.db:
                     self.s.block(
                         key,
-                        "owner has blockers"
-                        if svc.config.workers
-                        and svc.store.status(svc.config.interval)["blockers"]
-                        else None,
+                        self.owner_blocker(svc) if svc.config.workers else None,
                     )
             except Exception:
                 with self.s.db:
@@ -340,7 +350,9 @@ class Registry:
         return {
             "notice": dict(row),
             "target": target.model_dump(),
-            "answer": exact_answer(self.base.clients[target.environment], target, row),
+            "answer": exact_answer(
+                self.base.clients[target.environment], target, row, scoped=True
+            ),
         }
 
     def invoke(self, caller, action, *args):

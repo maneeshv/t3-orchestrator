@@ -165,7 +165,13 @@ if __name__ == "__main__":
         def thread(*args):
             return json.loads(cli("thread", *args, "--json"))
 
-        def start(path):
+        def start(path, mode="approval-required"):
+            # Only the disposable server reads this private fixture.
+            settings = root / "data/userdata/settings.json"
+            data = json.loads(settings.read_text())
+            data["defaultRuntimeMode"] = mode
+            settings.write_text(json.dumps(data))
+            time.sleep(1)
             t = thread(
                 "start",
                 str(path),
@@ -176,7 +182,9 @@ if __name__ == "__main__":
                 "default",
                 "--wait",
             )
-            return thread("show", t["threadId"])["thread"]
+            view = thread("show", t["threadId"])["thread"]
+            assert view["runtimeMode"] == mode, (view["runtimeMode"], mode)
+            return view
 
         def call(owner, name, **args):
             res = thread("send", owner, "CALL:" + json.dumps([name, args]), "--wait")
@@ -185,7 +193,8 @@ if __name__ == "__main__":
         second = root / "second"
         second.mkdir()
         cli("project", "add", str(second))
-        a, b = start(project), start(second)
+        a, b = start(project, "auto"), start(second, "full-access")
+        standard = start(project)
         private = start(project)
         assert a["projectId"] != b["projectId"]
         config = root / "fixture.json"
@@ -213,7 +222,14 @@ if __name__ == "__main__":
 
         x = launch(a, b)
         y = launch(b, a)
-        assert x.get("state") == y.get("state") == "accepted", (x, y)
+        z = launch(standard, b)
+        assert all(r.get("state") == "accepted" for r in (x, y, z)), (x, y, z)
+        for receipt in (x, y, z):
+            worker = thread("show", receipt["worker"])["thread"]
+            assert (worker["runtimeMode"], worker["interactionMode"]) == (
+                "approval-required",
+                "default",
+            )
         assert x["worker"] != y["worker"] and launch(a, b) == x
         print("PASS distinct bound owners and cross-project launches", flush=True)
         for value in ("109", "25"):
@@ -233,6 +249,7 @@ if __name__ == "__main__":
 
         first = a["threadId"]
         other = b["threadId"]
+        assert len(notices(standard["threadId"])) == 1
         keys = notices(first)
         assert len(set(keys)) == len(keys) == 3 and len(notices(other)) == 1, keys
         for k, value in zip(keys, ["51", "109", "25"], strict=True):

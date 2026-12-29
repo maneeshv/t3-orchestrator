@@ -2,7 +2,7 @@
 
 import re
 
-from t3_orchestrator.upstream import Unavailable
+from t3_orchestrator.upstream import COORDINATOR_MODES, Unavailable
 
 
 def check_target(target, thread):
@@ -18,7 +18,23 @@ def check_target(target, thread):
         raise Unavailable()
 
 
-def exact_answer(client, target, notice):
+def check_coordinator_mode(thread):
+    if (
+        thread.get("runtimeMode") not in COORDINATOR_MODES
+        or thread.get("interactionMode") != "default"
+    ):
+        raise Unavailable()
+
+
+def check_worker_mode(thread):
+    if (
+        thread.get("runtimeMode") != "approval-required"
+        or thread.get("interactionMode") != "default"
+    ):
+        raise Unavailable()
+
+
+def exact_answer(client, target, notice, *, scoped=False):
     if notice["outcome"] != "completed" or not notice["run"]:
         return {"state": "not_applicable"}
     run = notice["run"]
@@ -27,6 +43,8 @@ def exact_answer(client, target, notice):
         for _ in range(20):
             view = client.messages(target, before)
             check_target(target, view["thread"])
+            if scoped:
+                check_worker_mode(view["thread"])
             # A rolled-back or no longer verifiable run cannot supply an answer.
             if [r["status"] for r in view["recentRuns"] if r["runId"] == run] != [
                 "completed"

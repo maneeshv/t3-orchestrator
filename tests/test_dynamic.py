@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 from types import SimpleNamespace
 
@@ -10,6 +12,17 @@ from t3_orchestrator.upstream import Config, Unavailable
 
 
 class Local:
+    ceiling = "full-access"
+
+    def credential(self):
+        data = dict(
+            v=1, kind="session", scopes=["orchestration:operate"], rtc=self.ceiling
+        )
+        return (
+            base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+            + ".fixture"
+        )
+
     def __init__(self):
         self.views = {}
         self.sent = []
@@ -195,7 +208,8 @@ def test_uncertain_launch(setup):
     [
         dict(relationshipToParent="subagent", parentThreadId="a"),
         dict(readOnly=True),
-        dict(runtimeMode="full-access"),
+        dict(runtimeMode="auto-accept-edits"),
+        dict(runtimeMode=None),
         dict(interactionMode="plan"),
         dict(movedTo={"threadId": "b"}),
     ],
@@ -332,3 +346,117 @@ def test_scoped_catalog_marks_only_lookup_read_only(monkeypatch):
     assert tools["get_pending_results"].readOnlyHint is True
     assert tools["launch_and_subscribe"] is None
     assert [k for k, v in tools.items() if v] == ["get_pending_results"]
+
+
+def login_cycle(reg):
+    # login_tick schedules the root service after the dynamic owners.
+    reg.tick()
+    reg.base.tick()
+
+
+@pytest.mark.parametrize("mode", ["approval-required", "auto", "full-access"])
+@pytest.mark.parametrize("owner", ["coordinator", "a"])
+def test_coordinator_modes(setup, mode, owner):
+    c, restart = setup
+    c.identify(owner).update(runtimeMode=mode)
+    reg = restart()
+    worker = launch(reg, owner)["worker"]
+    assert c.identify(worker)["runtimeMode"] == "approval-required"
+    c.identify(owner).update(pendingRequestCount=1)
+    login_cycle(reg)
+    assert not c.sent
+    c.identify(owner).update(pendingRequestCount=0, interactionMode="plan")
+    login_cycle(restart())
+    assert not c.sent
+    c.identify(owner).update(interactionMode="default")
+    login_cycle(restart())
+    assert [who for who, _ in c.sent] == [owner]
+    key = c.sent[0][1].split()[2].rstrip(":")
+    assert (
+        restart().invoke(owner, "lookup", key)["answer"]["untrusted_worker_text"]
+        == "51"
+    )
+    c.identify(worker).update(runtimeMode="full-access")
+    assert restart().invoke(owner, "lookup", key)["answer"] == {"state": "unavailable"}
+    c.end(worker, "private")
+    login_cycle(restart())
+    assert len(c.sent) == 1
+
+
+@pytest.mark.parametrize("owner", ["coordinator", "a"])
+@pytest.mark.parametrize(
+    "mode,ceiling",
+    [
+        ("auto", "approval-required"),
+        ("auto", "auto-accept-edits"),
+        ("full-access", "auto"),
+        ("full-access", None),
+    ],
+)
+def test_limited_oauth_defers_before_write(setup, owner, mode, ceiling):
+    c, restart = setup
+    c.ceiling = ceiling
+    c.identify(owner).update(runtimeMode=mode)
+    reg = restart()
+    launch(reg, owner)
+    login_cycle(reg)
+    reg = restart()
+    login_cycle(reg)
+    assert not c.sent
+    assert reg.s.rows("SELECT 1 FROM blockers WHERE reason LIKE 'OAuth%'")
+    service = reg.service(reg.identify(owner)[0])
+    assert service.store.rows("SELECT state FROM results") == [{"state": "pending"}]
+    c.ceiling = mode
+    login_cycle(restart())
+    login_cycle(restart())
+    assert len(c.sent) == 1
+
+
+def test_oauth_metadata_fails_closed():
+    from t3_orchestrator.upstream import wake_ceiling
+
+    for raw in ("", "broken", "!.fixture", "W10.fixture", None):
+        assert wake_ceiling(raw) is None
+    claims = dict(v=1, kind="session", scopes=["orchestration:read"], rtc="full-access")
+    assert (
+        wake_ceiling(
+            base64.urlsafe_b64encode(json.dumps(claims).encode()).decode() + ".fixture"
+        )
+        is None
+    )
+
+
+def test_unknown_after_wire_denial_not_retried(setup):
+    c, restart = setup
+    c.identify("a").update(runtimeMode="auto")
+    reg = restart()
+    launch(reg, "a")
+
+    def denied(*args):
+        c.sent.append("attempt")
+        raise Unavailable()
+
+    c.send = denied
+    login_cycle(reg)
+    reg = restart()
+    login_cycle(reg)
+    assert c.sent == ["attempt"]
+    assert reg.services["a"].store.rows("SELECT state FROM results") == [
+        {"state": "unknown"}
+    ]
+
+
+def test_wrong_launch_mode_never_registered(setup):
+    c, restart = setup
+    original = c.launch
+
+    def wrong_mode(*args):
+        result = original(*args)
+        c.identify(result["threadId"]).update(runtimeMode="auto")
+        return result
+
+    c.launch = wrong_mode
+    reg = restart()
+    assert launch(reg, "a")["state"] == "unknown"
+    assert launch(restart(), "a")["state"] == "unknown"
+    assert not reg.s.rows("SELECT * FROM routes") and len(c.launches) == 1

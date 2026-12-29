@@ -219,9 +219,9 @@ def bootstrap(service):
     targets = service.config.workers
     views = {name: service.inspect(t) for name, t in targets.items()}
     coordinator, _ = service.inspect(service.config.coordinator)
-    if not all(
+    if not idle(coordinator) or not all(
         idle(t) and t.get("runtimeMode") == "approval-required"
-        for t in [coordinator, *(v[0] for v in views.values())]
+        for t, _ in views.values()
     ):
         raise Unavailable()
     with store.db:
@@ -248,7 +248,7 @@ def login_tick(service, registry=None):
         with store.db:
             store.block(
                 "login",
-                "Awaiting T3, Keychain authorization or idle approval-required routes",
+                "Awaiting T3, Keychain authorization or idle coordinator and approval-required workers",
             )
             store.sql("UPDATE settings SET heartbeat=?", (time.time(),))
         return

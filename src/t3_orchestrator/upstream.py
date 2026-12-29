@@ -1,5 +1,6 @@
 """Stateless T3 outside-agent MCP, with no proxy, redirects or write retries."""
 
+import base64
 import http.client
 import json
 import os
@@ -83,6 +84,34 @@ class Config(Strict):
 
 class Unavailable(Exception):
     pass
+
+
+COORDINATOR_MODES = ("approval-required", "auto", "full-access")
+
+
+def wake_ceiling(credential):
+    """T3 0.1.18 session metadata can veto a send, never authorize one.
+
+    The server still verifies the bearer, caller limits and current thread
+    policy. Do not log credentials, claims or parsing exceptions.
+    """
+    try:
+        encoded, signature = credential.split(".")
+        claims = json.loads(
+            base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        )
+        if (
+            signature
+            and claims["kind"] == "session"
+            and claims["v"] == 1
+            and isinstance(claims["scopes"], list)
+            and "orchestration:operate" in claims["scopes"]
+            and claims["rtc"] in (*COORDINATOR_MODES, "auto-accept-edits")
+        ):
+            return claims["rtc"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
 
 
 class T3:

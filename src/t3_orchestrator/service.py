@@ -3,9 +3,15 @@
 import time
 from uuid import uuid4
 
-from t3_orchestrator.answers import check_target, exact_answer, wake_text
+from t3_orchestrator.answers import (
+    check_coordinator_mode,
+    check_target,
+    check_worker_mode,
+    exact_answer,
+    wake_text,
+)
 from t3_orchestrator.ledger import digest
-from t3_orchestrator.upstream import STREAMS, T3, Unavailable
+from t3_orchestrator.upstream import STREAMS, T3, Unavailable, wake_ceiling
 
 ENDED = {"completed", "failed", "cancelled", "interrupted", "rolled_back"}
 
@@ -48,9 +54,11 @@ class Service:
         if (
             self.config.environments[target.environment].token_env
             == "T3_TOKEN_MAC_KEYCHAIN"
-            and t.get("runtimeMode") != "approval-required"
         ):
-            raise Unavailable()
+            if target == self.config.coordinator:
+                check_coordinator_mode(t)
+            else:
+                check_worker_mode(t)
         return t, view["recentRuns"]
 
     def lookup(self, notice_id):
@@ -61,7 +69,13 @@ class Service:
         return {
             "notice": notice,
             "target": target.model_dump(),
-            "answer": exact_answer(self.clients[target.environment], target, notice),
+            "answer": exact_answer(
+                self.clients[target.environment],
+                target,
+                notice,
+                scoped=self.config.environments[target.environment].token_env
+                == "T3_TOKEN_MAC_KEYCHAIN",
+            ),
         }
 
     def subscribe(self, worker, run=None):
@@ -373,6 +387,21 @@ class Service:
                 with s.db:
                     s.block("coordinator", "busy, pending input or inactive")
                 return
+            if (
+                self.config.environments[target.environment].token_env
+                == "T3_TOKEN_MAC_KEYCHAIN"
+            ):
+                mode = t["runtimeMode"]
+                ceiling = wake_ceiling(self.clients[target.environment].credential())
+                if ceiling is None or (
+                    mode != "approval-required" and ceiling not in (mode, "full-access")
+                ):
+                    with s.db:
+                        s.block(
+                            "coordinator",
+                            f"OAuth access insufficient or unverified for {mode} wake",
+                        )
+                    return
         except Exception:
             with s.db:
                 s.block("coordinator", "coordinator unavailable or out of scope")
