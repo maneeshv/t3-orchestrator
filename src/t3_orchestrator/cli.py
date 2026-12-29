@@ -10,6 +10,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from t3_orchestrator.dynamic import Registry, live_owner, serve_scoped
 from t3_orchestrator.ledger import Ledger, lock
 from t3_orchestrator.macos import authorize, keychain, login_tick
 from t3_orchestrator.service import Service
@@ -151,6 +152,10 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("serve", "daemon", "dashboard", "once", "authorize", "forget"):
         sub.add_parser(command)
+    sub.add_parser("scoped")
+    grant = sub.add_parser("grant-watch")
+    grant.add_argument("owner")
+    grant.add_argument("worker")
     reset = sub.add_parser("rebaseline")
     reset.add_argument("environment")
     reset.add_argument("stream", choices=STREAMS)
@@ -162,13 +167,24 @@ def main():
     args = parser.parse_args()
     try:
         config = Config.load(args.config)
+        if args.command == "scoped":
+            caller = live_owner(config)
         store = Ledger(args.state, config)
         service = Service(config, store)
         endpoint = config.environments[config.coordinator.environment]
         mac = endpoint.token_env == "T3_TOKEN_MAC_KEYCHAIN"
         if mac and len(config.environments) != 1:
             raise ValueError()
-        if args.command in ("authorize", "forget"):
+        registry = Registry(service) if mac else None
+        if args.command == "scoped":
+            serve_scoped(registry, caller)
+        elif args.command == "grant-watch":
+            if not mac:
+                raise ValueError()
+            with operation(service):
+                owner, _ = registry.identify(args.owner)
+                print(json.dumps(registry.watch(owner, args.worker, operator=True)))
+        elif args.command in ("authorize", "forget"):
             if not mac:
                 raise ValueError()
             if args.command == "authorize":
@@ -203,7 +219,7 @@ def main():
                     try:
                         with operation(service):
                             if mac:
-                                login_tick(service)
+                                login_tick(service, registry)
                             else:
                                 service.tick()
                     except BlockingIOError:

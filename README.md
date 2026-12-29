@@ -1,6 +1,7 @@
 # T3 Orchestrator
 
-Run one local daemon per ledger. Attach the stdio MCP server only to a trusted
+Run one local daemon per installation. Use the scoped relay below for
+multiple projects. Reserve the administrative stdio server for a trusted
 coordinator. The daemon consumes T3 Code milestones even after the MCP client
 exits. An eligible result starts a new coordinator turn with a short notice.
 Each wake includes a notice ID, worker thread ID and run ID. Call
@@ -16,6 +17,76 @@ truncated text. The daemon does not store worker answers or put them in wakes.
 Designed for small, trusted, single-user installations on POSIX local storage.
 Tested with macOS, Python 3.12 and T3 Code 0.1.18. The optional macOS
 installer creates a per-user service. MCP client registration is separate.
+
+## Dynamic subscriptions across local T3 projects
+
+The **only** command for environment-wide registration on the installed Mac is
+the absolute path to `~/Library/Application Support/T3Orchestrator/orchestrator`
+with one argument `scoped`, stdio transport, **eager false**, and no environment
+overrides. Expand the home directory first. Do not use `serve` globally.
+No T3 settings are modified by this package. Remove the global registration
+before uninstalling. Approval-required OAuth and the running local T3 Beta
+0.1.18 server are required.
+
+In the initiating thread, use these tools.
+
+- `launch_and_subscribe(project_id, title, message, request_id)` creates a
+  top-level thread in an existing project on this environment and watches
+  its first and later runs. The caller must be actively running. The request
+  ID is scoped to that owner. Reuse it with identical inputs after a lost
+  reply. The tool pins the caller's provider and model, approval-required
+  runtime and default interaction, with no remote routing or automatic
+  native completion wake. T3's default workspace policy applies. Use only
+  for an authorized new thread. Follow up with native T3 sends.
+- `list_subscriptions()` only lists this caller's active watches.
+  `unsubscribe_thread(subscription)` stops future wakes and unsent work
+  notices for that watch. Already accepted wakes cannot be recalled.
+  `subscribe_thread(worker_thread_id)` resumes only this owner's recorded
+  launches from the current run count. Replaying a launch receipt never
+  reverses an opt-out.
+- `get_pending_results(notice_id)` returns an exact result from this owner's
+  ledger only. A missing, foreign or opted-out dynamic notice is unavailable.
+  A locked response means retry after the daemon releases its operations lock.
+  If launch returns unknown, inspect T3 before taking any further action.
+  Do not create a second request ID as a retry.
+- For an existing worker, including a user-created or independently native
+  launch, the **operator** can explicitly run
+  `"$HOME/Library/Application Support/T3Orchestrator/orchestrator" grant-watch OWNER_THREAD_ID WORKER_THREAD_ID`
+  in Terminal. No caller-selectable owner is present on the scoped MCP surface.
+  This starts at the current floor. An opted-out manual grant requires another
+  explicit grant. The original fixed routes are reserved for their coordinator.
+
+**Boundary.** The bundled T3 0.1.18 CommandRelay sets T3CODE_THREAD_ID and
+T3CODE_MCP_SERVER on the lazy stdio child after merging server environment.
+The wrapper checks the direct parent against the local T3 runtime PID, app
+executable, listener and version, requires pipe/socket stdio, and pins that
+thread at process startup. The server verifies the thread's current project,
+mode and lineage against T3. Fork initiators use their own IDs. Subagents,
+moved or read-only threads, plan mode, and runtime levels other than
+approval-required are rejected. Eager launches, indirect shells and
+providers bypassing the relay are unsupported. This is an OS process trust
+boundary on a single-user machine. It cannot protect against arbitrary code
+running with the operator's filesystem and Keychain privileges.
+
+Native launches are **not intercepted**. T3 records launchedFrom internally,
+but the external settlement envelope has no launcher. An initial message's
+sender can be someone who later messaged an empty thread. The service
+therefore trusts its own launch receipt, never a first sender or inferred
+project owner. It never scans the thread catalog or imports unrelated
+conversations. Dynamic deliveries use the same guarded queue path as fixed
+ones. Separate ledgers live below state/owners, with the owner registry,
+launch claims and cycle checks under the root ledger lock. No changes to
+the original TOML binding or Keychain are required. Startup reconstructs
+committed routes even after an interrupted launch registration.
+
+Run `uv run --frozen python tests/dyn.py` on macOS for a disposable two-project
+test of T3's actual lazy stdio relay with scripted ACP. The fixture adapts
+the isolated CLI for upstream reads, launches and sends and forces snapshot
+reconciliation. It does not use OAuth, live settings or personal threads.
+The fixture verifies two owners, follow-ups, restart, exact delayed answers,
+cross-owner denial, private control and opt-out. Fork handling and production
+launch payloads are covered offline. Browser consent and effective external
+OAuth permissions need separate verification.
 
 ## macOS login service
 

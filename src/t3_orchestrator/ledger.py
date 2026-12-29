@@ -38,7 +38,7 @@ def lock(path):
 
 class Ledger:
     def __init__(self, path: Path, config):
-        path.mkdir(mode=0o700, exist_ok=True)
+        path.mkdir(mode=0o700, exist_ok=True, parents=True)
         if (
             path.is_symlink()
             or path.stat().st_uid != os.getuid()

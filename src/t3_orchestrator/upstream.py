@@ -170,6 +170,31 @@ class T3:
             },
         )
 
+    def identify(self, thread):
+        return self.rpc(
+            "tools/call",
+            "t3_thread_read",
+            {"threadId": thread, "limit": 1, "maxCharsPerItem": 64},
+        )["thread"]
+
+    def launch(self, project, title, message, snapshot, key):
+        return self.rpc(
+            "tools/call",
+            "t3_thread_launch",
+            {
+                "projectId": project,
+                "title": title,
+                "message": message,
+                "clientRequestId": key,
+                "runtimeMode": "approval-required",
+                "interactionMode": "default",
+                "modelSelection": {
+                    "instanceId": snapshot["providerInstanceId"],
+                    "model": snapshot["model"],
+                },
+            },
+        )
+
     def messages(self, target, before):
         return self.rpc(
             "tools/call",

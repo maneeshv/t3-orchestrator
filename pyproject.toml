@@ -21,5 +21,5 @@ select = ["E4","E7","E9","F","I","B","UP"]
 [tool.hatch.build.targets.sdist]
 include = [
     "/src/t3_orchestrator/*.py", "/tests/fixture.py", "/tests/isolated.py",
-    "/tests/test_service.py", "/install-macos.sh", "/README.md", "/config.example.toml", "/uv.lock",
+    "/tests/test_service.py", "/tests/test_dynamic.py", "/tests/dyn.py", "/tests/dynamic_acp.py", "/tests/relay.py", "/install-macos.sh", "/README.md", "/config.example.toml", "/uv.lock",
 ]

@@ -53,6 +53,7 @@ def verify_server(url):
         ).splitlines()
     ):
         raise Unavailable()
+    return int(pid)
 
 
 def keychain(url, value=None, *, remove=False):
@@ -230,12 +231,19 @@ def bootstrap(service):
         store.sql("INSERT INTO bootstrap VALUES(?)", (time.time(),))
 
 
-def login_tick(service):
+def login_tick(service, registry=None):
     store = service.store
     try:
         client = next(iter(service.clients.values()))
         client.credential()
-        bootstrap(service)
+        try:
+            bootstrap(service)
+        except Exception:
+            # A fixed route may still be busy or awaiting approval. Other
+            # coordinators are independent of its registration baseline.
+            if registry is not None:
+                registry.tick(include_base=False)
+            raise
     except Exception:
         with store.db:
             store.block(
@@ -246,4 +254,6 @@ def login_tick(service):
         return
     with store.db:
         store.block("login")
+    if registry is not None:
+        registry.tick()
     service.tick()
