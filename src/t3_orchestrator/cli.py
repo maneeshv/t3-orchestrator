@@ -1,0 +1,202 @@
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
+
+from t3_orchestrator.ledger import Ledger, lock
+from t3_orchestrator.service import Service
+from t3_orchestrator.upstream import STREAMS, Config, Id
+
+
+@contextmanager
+def operation(service):
+    store = service.store
+    with lock(store.path / "operations.lock"):
+        store.recover()
+        yield
+
+
+def serve(service):
+    from mcp.server.fastmcp import FastMCP
+
+    # Never let SDK diagnostics echo tool arguments.
+    logging.disable(logging.CRITICAL)
+    mcp = FastMCP("t3-orchestrator")
+    store = service.store
+
+    def mutate(fn, *args):
+        try:
+            with operation(service):
+                return fn(*args)
+        except BlockingIOError:
+            return {"state": "locked"}
+        except Exception:
+            return {
+                "state": "error",
+                "detail": "Check scope, request ID, connection and dashboard before retrying.",
+            }
+
+    @mcp.tool()
+    def subscribe_thread(worker: Id, run_id: Id | None = None) -> dict[str, object]:
+        """Watch active and future runs, or one recent run by its exact ID."""
+        value = mutate(service.subscribe, worker, run_id)
+        return value if isinstance(value, dict) else {"subscription": value}
+
+    @mcp.tool()
+    def watch_project(environment: Id, project: Id) -> dict[str, object]:
+        """Watch only the configured workers in this environment and project."""
+        value = mutate(service.project, environment, project)
+        return value if isinstance(value, dict) else {"subscriptions": value}
+
+    @mcp.tool()
+    def unsubscribe_thread(subscription: Id) -> dict[str, object]:
+        """Cancel a watch and its unsent notices, leaving the worker running."""
+        value = mutate(service.unsubscribe, subscription)
+        return value if isinstance(value, dict) else {"cancelled": value}
+
+    @mcp.tool()
+    def send_and_notify(
+        worker: Id,
+        message: Annotated[str, Field(min_length=1, max_length=32000)],
+        request_id: Id,
+    ) -> dict[str, object]:
+        """Send once to an idle worker and watch that run. Reuse request_id on reconnect. Deferred means unsent."""
+        return mutate(service.assign, worker, message, request_id)
+
+    @mcp.tool()
+    def list_subscriptions() -> list[dict[str, object]]:
+        """Active subscriptions with local worker aliases."""
+        return store.subscriptions()
+
+    @mcp.tool()
+    def list_blockers() -> list[dict[str, object]]:
+        """Current delivery, input, history and connectivity blockers."""
+        return store.rows("SELECT * FROM blockers ORDER BY since")
+
+    @mcp.tool()
+    def get_pending_results() -> dict[str, object]:
+        """Unsent and ambiguous notices plus recent receipts, including accepted wakes."""
+        view = store.dashboard(service.config.interval)
+        return {
+            **{k: view[k] for k in ("pending", "recent", "assignments")},
+            "workers": {
+                alias: target.model_dump()
+                for alias, target in service.config.workers.items()
+            },
+        }
+
+    @mcp.tool()
+    def status() -> dict[str, object]:
+        """Daemon heartbeat, event cursors, counts and blockers."""
+        return store.status(service.config.interval)
+
+    mcp.run(transport="stdio")
+
+
+def resolve(service, key, run):
+    s = service.store
+    kind, _, identity = key.partition(":")
+    if not s.rows("SELECT 1 FROM blockers WHERE id=?", key):
+        raise ValueError()
+    with s.db:
+        if kind in ("assignments", "results"):
+            column = "request" if kind == "assignments" else "id"
+            row = s.rows(
+                f"SELECT * FROM {kind} WHERE {column}=? AND state='unknown'", identity
+            )[0]
+            if run:
+                target = (
+                    service.config.workers[row["worker"]]
+                    if kind == "assignments"
+                    else service.config.coordinator
+                )
+                _, runs = service.inspect(target)
+                if not any(r["runId"] == run for r in runs):
+                    raise ValueError()
+                if kind == "assignments":
+                    service.register(row["worker"], run, 0, 0)
+                    s.sql(
+                        "UPDATE assignments SET state='accepted',run=? WHERE request=?",
+                        (run, identity),
+                    )
+                else:
+                    s.sql(
+                        "UPDATE results SET state='delivered',wake=? WHERE id=?",
+                        (run, identity),
+                    )
+            else:
+                s.sql(
+                    f"UPDATE {kind} SET state='abandoned' WHERE {column}=?", (identity,)
+                )
+        elif kind not in ("history", "gap") or run:
+            raise ValueError()
+        s.block(key)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("serve", "daemon", "dashboard", "once"):
+        sub.add_parser(command)
+    reset = sub.add_parser("rebaseline")
+    reset.add_argument("environment")
+    reset.add_argument("stream", choices=STREAMS)
+    admin = sub.add_parser("resolve")
+    admin.add_argument("blocker")
+    action = admin.add_mutually_exclusive_group(required=True)
+    action.add_argument("--confirmed-run")
+    action.add_argument("--abandon", action="store_true")
+    args = parser.parse_args()
+    try:
+        config = Config.load(args.config)
+        store = Ledger(args.state, config)
+        service = Service(config, store)
+        if args.command == "serve":
+            serve(service)
+        elif args.command == "dashboard":
+            print(json.dumps(store.dashboard(config.interval), indent=2))
+        elif args.command == "rebaseline":
+            # Explicit acknowledgement that an unusable cursor may leave a gap.
+            with operation(service), store.db:
+                if not store.sql(
+                    "UPDATE streams SET cursor=NULL WHERE env=? AND name=?",
+                    (args.environment, args.stream),
+                ).rowcount:
+                    raise ValueError()
+                store.block(
+                    f"gap:{args.environment}:{args.stream}",
+                    "manual cursor reset; inspect recovered history",
+                )
+        elif args.command == "resolve":
+            with operation(service):
+                resolve(service, args.blocker, args.confirmed_run)
+        else:
+            with lock(store.path / "daemon.lock"):
+                while True:
+                    try:
+                        with operation(service):
+                            service.tick()
+                    except BlockingIOError:
+                        if args.command == "once":
+                            raise
+                    if args.command == "once":
+                        return
+                    time.sleep(config.interval)
+    except BlockingIOError:
+        sys.exit("Ledger busy or daemon already running.")
+    except KeyboardInterrupt:
+        return
+    except Exception:
+        sys.exit(
+            "Operation failed. Check private config, ledger binding, permissions and dashboard."
+        )

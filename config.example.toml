@@ -1,0 +1,26 @@
+# Copy to a private, operator-controlled path outside the checkout. Replace all IDs.
+interval = 5
+
+[environments.home]
+url = "http://127.0.0.1:43100/mcp"
+token_env = "T3_TOKEN_HOME"
+
+[coordinator]
+environment = "home"
+project = "coordinator-project-id"
+thread = "coordinator-thread-id"
+
+[workers.engineering]
+environment = "home"
+project = "engineering-project-id"
+thread = "engineering-thread-id"
+
+# Optional second independent server. Use a different token source.
+# [environments.lab]
+# url = "https://lab.example.org/mcp"
+# token_env = "T3_TOKEN_LAB"
+#
+# [workers.build]
+# environment = "lab"
+# project = "lab-project-id"
+# thread = "lab-thread-id"

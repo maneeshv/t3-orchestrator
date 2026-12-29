@@ -1,0 +1,182 @@
+"""Stateless T3 outside-agent MCP, with no proxy, redirects or write retries."""
+
+import http.client
+import json
+import os
+import tomllib
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+Id = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_:%.@-]{1,512}$")]
+VERSION = "2026-07-28"
+STREAMS = ("thread.run_settled", "thread.needs_input", "thread.input_resolved")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Endpoint(Strict):
+    url: str
+    token_env: Annotated[str, Field(pattern=r"^T3_TOKEN_[A-Z0-9_]+$")]
+
+    @model_validator(mode="after")
+    def safe(self):
+        u = urlsplit(self.url)
+        if (
+            not u.hostname
+            or u.username is not None
+            or u.password is not None
+            or u.path != "/mcp"
+            or u.fragment
+            or u.query
+            or not (
+                u.scheme == "https"
+                or (u.scheme == "http" and u.hostname in ("127.0.0.1", "::1"))
+            )
+        ):
+            raise ValueError("expected HTTPS or literal loopback HTTP MCP endpoint")
+        return self
+
+
+class Target(Strict):
+    environment: Id
+    project: Id
+    thread: Id
+
+
+class Config(Strict):
+    environments: dict[Id, Endpoint]
+    coordinator: Target
+    workers: dict[Id, Target]
+    interval: int = Field(default=5, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def routes(self):
+        endpoints = list(self.environments.values())
+        if len({e.url for e in endpoints}) != len(endpoints) or len(
+            {e.token_env for e in endpoints}
+        ) != len(endpoints):
+            raise ValueError("duplicate endpoint or credential source")
+        targets = [self.coordinator, *self.workers.values()]
+        if (
+            not self.workers
+            or len({t.thread for t in targets}) != len(targets)
+            or any(t.environment not in self.environments for t in targets)
+        ):
+            raise ValueError("invalid or overlapping routes")
+        return self
+
+    @classmethod
+    def load(cls, path: Path):
+        if (
+            path.is_symlink()
+            or path.stat().st_uid != os.getuid()
+            or path.stat().st_mode & 0o077
+        ):
+            raise ValueError("private config required")
+        return cls.model_validate(tomllib.loads(path.read_text()))
+
+
+class Unavailable(Exception):
+    pass
+
+
+class T3:
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
+
+    def rpc(self, method, name, args, **extra):
+        url = urlsplit(self.endpoint.url)
+        cls = (
+            http.client.HTTPSConnection
+            if url.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = cls(url.hostname, url.port, timeout=8)
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {"io.modelcontextprotocol/events": {}}
+            },
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": dict(_meta=meta, name=name, arguments=args, **extra),
+        }
+        try:
+            conn.request(
+                "POST",
+                "/mcp",
+                json.dumps(body),
+                {
+                    "Authorization": "Bearer " + os.environ[self.endpoint.token_env],
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Mcp-Method": method,
+                    "Mcp-Name": name,
+                    "Mcp-Protocol-Version": VERSION,
+                },
+            )
+            response = conn.getresponse()
+            if response.status != 200:
+                raise Unavailable()
+            payload = json.loads(response.read(4 * 1024 * 1024))
+            result = payload["result"]
+            if (
+                payload["id"] != 1
+                or result.get("isError")
+                or result["resultType"] != "complete"
+                or result["_meta"]["io.modelcontextprotocol/serverInfo"]
+                != {"name": "T3 Code", "version": "0.1.18"}
+            ):
+                raise Unavailable()
+            return result if method == "events/poll" else result["structuredContent"]
+        except Exception:
+            raise Unavailable() from None
+        finally:
+            conn.close()
+
+    def poll(self, name, threads, cursor):
+        return self.rpc(
+            "events/poll",
+            name,
+            {"threadIds": threads},
+            **({"cursor": cursor} if cursor else {}),
+        )
+
+    def read(self, target):
+        return self.rpc(
+            "tools/call",
+            "t3_thread_read",
+            {
+                "threadId": target.thread,
+                "limit": 1,
+                "maxCharsPerItem": 64,
+                "runLimit": 50,
+            },
+        )
+
+    def send(self, target, message, key):
+        result = self.rpc(
+            "tools/call",
+            "t3_thread_send",
+            {
+                "threadId": target.thread,
+                "message": message,
+                "mode": "queue",
+                "clientRequestId": key,
+            },
+        )
+        if (
+            result["threadId"] != target.thread
+            or result["delivery"] not in ("started", "queued")
+            or not result["runId"]
+        ):
+            raise Unavailable()
+        return result["runId"]

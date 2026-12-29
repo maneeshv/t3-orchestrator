@@ -1,0 +1,25 @@
+[project]
+name = "t3-orchestrator"
+version = "0.1.0"
+description = "Persistent, scoped T3 Code thread notifications"
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.30,<2", "pydantic>=2.11,<3"]
+
+[project.scripts]
+t3-orchestrator = "t3_orchestrator.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff.lint]
+select = ["E4","E7","E9","F","I","B","UP"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/t3_orchestrator/*.py", "/tests/fixture.py", "/tests/isolated.py",
+    "/tests/test_service.py", "/README.md", "/config.example.toml", "/uv.lock",
+]
