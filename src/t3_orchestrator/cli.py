@@ -171,7 +171,7 @@ def main():
             caller = live_owner(config)
         store = Ledger(args.state, config)
         service = Service(config, store)
-        endpoint = config.environments[config.coordinator.environment]
+        endpoint = config.environments[config.primary]
         mac = endpoint.token_env == "T3_TOKEN_MAC_KEYCHAIN"
         if mac and len(config.environments) != 1:
             raise ValueError()
@@ -195,9 +195,18 @@ def main():
             else:
                 keychain(endpoint.url, remove=True)
         elif args.command == "serve":
+            if config.coordinator is None:
+                sys.exit(
+                    "The administrative server requires fixed routes. Use scoped with T3."
+                )
             serve(service)
         elif args.command == "dashboard":
-            print(json.dumps(store.dashboard(config.interval), indent=2))
+            view = store.dashboard(config.interval)
+            if registry is not None:
+                view["dynamic_routes"] = store.rows(
+                    "SELECT owner, worker, project FROM routes ORDER BY owner, worker"
+                )
+            print(json.dumps(view, indent=2))
         elif args.command == "rebaseline":
             # Explicit acknowledgement that an unusable cursor may leave a gap.
             with operation(service), store.db:

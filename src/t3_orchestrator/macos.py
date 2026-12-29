@@ -209,10 +209,23 @@ def authorize(url):
         raise Unavailable()
 
 
+def write_scoped_config(path):
+    """Pin only the running local server. The relay supplies each owner."""
+    runtime = Path.home() / ".t3/userdata/server-runtime.json"
+    port = int(json.loads(runtime.read_text())["port"])
+    url = f"http://127.0.0.1:{port}/mcp"
+    verify_server(url)
+    with path.open("x") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(
+            f'[environments.local]\nurl = "{url}"\ntoken_env = "T3_TOKEN_MAC_KEYCHAIN"\n'
+        )
+
+
 def bootstrap(service):
     """Install ongoing subscriptions exactly once from an idle baseline."""
     store = service.store
-    if store.rows("SELECT 1 FROM bootstrap"):
+    if service.config.coordinator is None or store.rows("SELECT 1 FROM bootstrap"):
         return
     from t3_orchestrator.service import idle
 

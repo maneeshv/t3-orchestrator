@@ -460,3 +460,62 @@ def test_wrong_launch_mode_never_registered(setup):
     assert launch(reg, "a")["state"] == "unknown"
     assert launch(restart(), "a")["state"] == "unknown"
     assert not reg.s.rows("SELECT * FROM routes") and len(c.launches) == 1
+
+
+def test_scoped_bootstrap_without_fixed_threads(tmp_path, monkeypatch):
+    from t3_orchestrator import macos
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    runtime = tmp_path / ".t3/userdata/server-runtime.json"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text(json.dumps({"port": 43100}))
+    checked = []
+    monkeypatch.setattr(macos, "verify_server", checked.append)
+    path = tmp_path / "config.toml"
+    macos.write_scoped_config(path)
+    assert checked == ["http://127.0.0.1:43100/mcp"]
+    with pytest.raises(FileExistsError):
+        macos.write_scoped_config(path)
+    c = Local()
+
+    def start():
+        config = Config.load(path)
+        assert config.coordinator is None and config.workers == {}
+        service = Service(config, Ledger(tmp_path / "state", config))
+        service.clients = {"local": c}
+        reg = Registry(service)
+        macos.login_tick(service, reg)
+        return reg
+
+    reg = start()
+    assert not c.sent and reg.s.status(5)["healthy"]
+    launch(reg, "a")
+    reg = start()
+    assert [owner for owner, _ in c.sent] == ["a"]
+    key = c.sent[0][1].split()[2].rstrip(":")
+    assert reg.invoke("a", "lookup", key)["answer"]["untrusted_worker_text"] == "51"
+    assert reg.invoke("b", "lookup", key) == {"notice": None}
+    a, _ = reg.identify("a")
+    b, _ = reg.identify("b")
+    reg.watch(a, "b", operator=True)
+    with pytest.raises(Unavailable):
+        reg.watch(b, "a", operator=True)
+
+
+def test_manual_config_still_requires_fixed_routes():
+    env = {
+        "local": {"url": "http://127.0.0.1:43100/mcp", "token_env": "T3_TOKEN_FIXTURE"}
+    }
+    with pytest.raises(ValueError):
+        Config(environments=env)
+    with pytest.raises(ValueError):
+        Config(
+            environments=env,
+            coordinator={"environment": "local", "project": "p", "thread": "a"},
+        )
+    env["local"]["token_env"] = "T3_TOKEN_MAC_KEYCHAIN"
+    with pytest.raises(ValueError):
+        Config(
+            environments=env,
+            workers={"w": {"environment": "local", "project": "p", "thread": "b"}},
+        )

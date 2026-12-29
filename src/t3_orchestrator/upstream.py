@@ -51,9 +51,15 @@ class Target(Strict):
 
 class Config(Strict):
     environments: dict[Id, Endpoint]
-    coordinator: Target
-    workers: dict[Id, Target]
+    coordinator: Target | None = None
+    workers: dict[Id, Target] = Field(default_factory=dict)
     interval: int = Field(default=5, ge=1, le=300)
+
+    @property
+    def primary(self):
+        if self.coordinator is not None:
+            return self.coordinator.environment
+        return next(iter(self.environments))
 
     @model_validator(mode="after")
     def routes(self):
@@ -62,6 +68,14 @@ class Config(Strict):
             {e.token_env for e in endpoints}
         ) != len(endpoints):
             raise ValueError("duplicate endpoint or credential source")
+        if self.coordinator is None:
+            if (
+                self.workers
+                or len(endpoints) != 1
+                or endpoints[0].token_env != "T3_TOKEN_MAC_KEYCHAIN"
+            ):
+                raise ValueError("only the local scoped relay may omit fixed routes")
+            return self
         targets = [self.coordinator, *self.workers.values()]
         if (
             not self.workers

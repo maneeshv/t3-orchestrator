@@ -7,24 +7,26 @@ label=local.t3-orchestrator
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
 test "$(uname)" = Darwin
-test "$#" = 1 || { echo "Usage: ./install-macos.sh /private/config.toml" >&2; exit 2; }
+test "$#" -le 1 || { echo "Usage: ./install-macos.sh [/private/config.toml]" >&2; exit 2; }
 if test -e "$root" || test -e "$plist" || launchctl print "$domain/$label" >/dev/null 2>&1; then
     echo "Existing installation. Stop and review before replacing it." >&2
     exit 1
 fi
 mkdir -p "$HOME/Library/LaunchAgents"
 mkdir -m 700 "$root"
-install -m 600 "$1" "$root/config.toml"
+if test "$#" = 1; then install -m 600 "$1" "$root/config.toml"; fi
 export UV_PROJECT_ENVIRONMENT="$root/venv"
 uv sync --frozen --no-dev --no-editable --python 3.12
 "$root/venv/bin/python" -I - "$root" "$plist" "$label" <<'PY'
 import plistlib,sys
 from pathlib import Path
 from t3_orchestrator.upstream import Config
-from t3_orchestrator.macos import verify_server
+from t3_orchestrator.macos import verify_server, write_scoped_config
 root,plist=map(Path,sys.argv[1:3])
+if not (root/"config.toml").exists():
+    write_scoped_config(root/"config.toml")
 config=Config.load(root/"config.toml")
-endpoint=config.environments[config.coordinator.environment]
+endpoint=config.environments[config.primary]
 if len(config.environments)!=1 or endpoint.token_env!="T3_TOKEN_MAC_KEYCHAIN":
     raise ValueError("requires a single local Keychain endpoint")
 verify_server(endpoint.url)

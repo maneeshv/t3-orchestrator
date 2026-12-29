@@ -1,5 +1,6 @@
 """Isolated relay test adapter. The disposable CLI provides scripted snapshots only."""
 
+import base64
 import json
 import os
 import subprocess
@@ -48,6 +49,13 @@ class FixtureClient:
                 stderr=subprocess.DEVNULL,
             )
         )
+
+    def credential(self):
+        # Synthetic access metadata only. Never access the real Keychain.
+        data = dict(
+            v=1, kind="session", scopes=["orchestration:operate"], rtc="full-access"
+        )
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode() + ".fixture"
 
     def identify(self, thread):
         return self.thread("show", thread)["thread"]
@@ -104,12 +112,8 @@ def registry(root):
         dict(
             environments={
                 "local": dict(
-                    url="http://127.0.0.1:1/mcp", token_env="T3_TOKEN_FIXTURE"
+                    url="http://127.0.0.1:1/mcp", token_env="T3_TOKEN_MAC_KEYCHAIN"
                 )
-            },
-            coordinator=dict(environment="local", project="static", thread="static"),
-            workers={
-                "fixed": dict(environment="local", project="static", thread="fixed")
             },
         )
     )

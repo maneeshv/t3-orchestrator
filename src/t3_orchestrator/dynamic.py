@@ -38,7 +38,7 @@ def relay_owner(server_pid):
 
 
 def live_owner(config):
-    ep = config.environments[config.coordinator.environment]
+    ep = config.environments[config.primary]
     if len(config.environments) != 1 or ep.token_env != "T3_TOKEN_MAC_KEYCHAIN":
         raise Unavailable()
     return relay_owner(verify_server(ep.url))
@@ -67,7 +67,7 @@ class Registry:
     def __init__(self, base):
         self.base = base
         self.s = base.store
-        self.env = base.config.coordinator.environment
+        self.env = base.config.primary
         self.client = base.clients[self.env]
         self.s.db.executescript("""
         CREATE TABLE IF NOT EXISTS owners(thread TEXT PRIMARY KEY, project TEXT);
@@ -135,7 +135,7 @@ class Registry:
         ]
         if worker.thread in fixed:
             raise Unavailable()
-        graph = {pinned.thread: set(fixed)}
+        graph = {pinned.thread: set(fixed)} if pinned else {}
         for row in self.s.rows("SELECT owner,worker FROM routes"):
             graph.setdefault(row["owner"], set()).add(row["worker"])
         todo = [worker.thread]
@@ -281,7 +281,7 @@ class Registry:
         return "owner has blockers" if blockers else None
 
     def tick(self, *, include_base=True):
-        if include_base:
+        if include_base and self.base.config.coordinator is not None:
             self.sync(self.base.config.coordinator)
         for row in self.s.rows("SELECT * FROM owners"):
             owner = self.target(row["thread"], row["project"])
