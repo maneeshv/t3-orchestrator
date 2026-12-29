@@ -3,6 +3,7 @@
 import time
 from uuid import uuid4
 
+from t3_orchestrator.answers import check_target, exact_answer, wake_text
 from t3_orchestrator.ledger import digest
 from t3_orchestrator.upstream import STREAMS, T3, Unavailable
 
@@ -43,17 +44,25 @@ class Service:
     def inspect(self, target):
         view = self.clients[target.environment].read(target)
         t = view["thread"]
+        check_target(target, t)
         if (
-            t["threadId"] != target.thread
-            or t["projectId"] != target.project
-            or t["parentThreadId"] is not None
-            or t.get("relationshipToParent")
-            or t.get("movedTo")
-            or t.get("readOnly")
-            or t.get("delegatedFrom")
+            self.config.environments[target.environment].token_env
+            == "T3_TOKEN_MAC_KEYCHAIN"
+            and t.get("runtimeMode") != "approval-required"
         ):
             raise Unavailable()
         return t, view["recentRuns"]
+
+    def lookup(self, notice_id):
+        notice = self.store.notice(notice_id)
+        if notice is None:
+            return {"notice": None}
+        target = self.config.workers[notice["worker"]]
+        return {
+            "notice": notice,
+            "target": target.model_dump(),
+            "answer": exact_answer(self.clients[target.environment], target, notice),
+        }
 
     def subscribe(self, worker, run=None):
         view = self.inspect(self.config.workers[worker])
@@ -341,6 +350,7 @@ class Service:
             if worker in failed:
                 continue
             try:
+                message = wake_text(row, self.config.workers[worker])
                 source, _ = self.inspect(self.config.workers[worker])
                 if not self.still_current(row, source):
                     with s.db:
@@ -369,7 +379,6 @@ class Service:
             return
         with s.db:
             s.sql("UPDATE results SET state='sending' WHERE id=?", (row["id"],))
-        message = f"T3 notice {row['id']}: {row['worker']} {row['outcome']}. Use get_pending_results with this notice_id. No action authorized."
         try:
             wake = self.clients[target.environment].send(
                 target, message, digest("wake", row["id"])

@@ -89,6 +89,14 @@ class T3:
     def __init__(self, endpoint):
         self.endpoint = endpoint
 
+    def credential(self):
+        if self.endpoint.token_env == "T3_TOKEN_MAC_KEYCHAIN":
+            from t3_orchestrator.macos import keychain, verify_server
+
+            verify_server(self.endpoint.url)
+            return keychain(self.endpoint.url)
+        return os.environ[self.endpoint.token_env]
+
     def rpc(self, method, name, args, **extra):
         url = urlsplit(self.endpoint.url)
         cls = (
@@ -115,7 +123,7 @@ class T3:
                 "/mcp",
                 json.dumps(body),
                 {
-                    "Authorization": "Bearer " + os.environ[self.endpoint.token_env],
+                    "Authorization": "Bearer " + self.credential(),
                     "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream",
                     "Mcp-Method": method,
@@ -159,6 +167,20 @@ class T3:
                 "limit": 1,
                 "maxCharsPerItem": 64,
                 "runLimit": 50,
+            },
+        )
+
+    def messages(self, target, before):
+        return self.rpc(
+            "tools/call",
+            "t3_thread_read",
+            {
+                "threadId": target.thread,
+                "view": "messages",
+                "limit": 25,
+                "maxCharsPerItem": 20000,
+                "runLimit": 50,
+                **({"beforePosition": before} if before is not None else {}),
             },
         )
 

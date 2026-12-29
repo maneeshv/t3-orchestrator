@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS bootstrap(started REAL);
 CREATE TABLE IF NOT EXISTS settings(binding TEXT PRIMARY KEY, heartbeat REAL);
 CREATE TABLE IF NOT EXISTS streams(env TEXT, name TEXT, cursor TEXT, checked REAL, PRIMARY KEY(env,name));
 CREATE TABLE IF NOT EXISTS subscriptions(

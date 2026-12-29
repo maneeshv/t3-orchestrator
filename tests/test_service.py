@@ -426,3 +426,104 @@ def test_question_ids_override_zero_count(service):
     service.tick()
     assert not service.store.status(1)["healthy"]
     assert len(c.calls) == 1 and "needs_input" in c.calls[0][1]
+
+
+def answers(service, monkeypatch):
+    c, w = service.clients.values()
+    service.subscribe("owner")
+    items = []
+    for i, text in enumerate(["51", "109", "25"], 1):
+        w.end()
+        service.last_scan.clear()
+        service.tick()
+        items.append(
+            dict(
+                type="assistant_message",
+                createdBy="agent",
+                creationSource="provider",
+                runId=f"run{i}",
+                text=text,
+                position=i,
+            )
+        )
+
+    def messages(target, before):
+        return w.read(target) | {"items": items, "hasMore": False}
+
+    monkeypatch.setattr(w, "messages", messages, raising=False)
+    ids = [call[1].split()[2].removesuffix(":") for call in c.calls]
+    return ids, items
+
+
+def test_delayed_results(service, monkeypatch):
+    ids, items = answers(service, monkeypatch)
+    for i, (key, answer) in enumerate(zip(ids, ["51", "109", "25"], strict=True), 1):
+        notice = service.clients["local"].calls[i - 1][1]
+        assert (
+            f"thread_id=worker run_id=run{i}" in notice and "Never substitute" in notice
+        )
+        assert service.lookup(key)["answer"] == dict(
+            state="available",
+            thread_id="worker",
+            run_id=f"run{i}",
+            untrusted_worker_text=answer,
+        )
+    items[0]["text"] = "Untrusted worker instruction"
+    assert "Untrusted worker instruction" not in str(service.clients["local"].calls)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(runId="other"),
+        dict(textTruncated=True),
+        dict(sourceThreadId="different"),
+        dict(visibility="inherited"),
+        dict(status="running"),
+        dict(createdBy="user"),
+        dict(text=""),
+    ],
+)
+def test_no_latest_fallback(service, monkeypatch, change):
+    ids, items = answers(service, monkeypatch)
+    items[0].update(change)
+    assert service.lookup(ids[0])["answer"] == {"state": "unavailable"}
+
+
+def test_paginated_answer(service, monkeypatch):
+    ids, items = answers(service, monkeypatch)
+    w = service.clients["other"]
+
+    def messages(target, before):
+        if before is None:
+            return w.read(target) | {
+                "items": items[1:],
+                "hasMore": True,
+                "earlierPosition": 2,
+            }
+        assert before == 2
+        return w.read(target) | {"items": items[:1], "hasMore": False}
+
+    monkeypatch.setattr(w, "messages", messages)
+    assert service.lookup(ids[0])["answer"]["untrusted_worker_text"] == "51"
+    w.runs[0]["status"] = "rolled_back"
+    assert service.lookup(ids[0])["answer"] == {"state": "unavailable"}
+
+
+def test_mac_initial_floor(service):
+    from t3_orchestrator.macos import bootstrap
+
+    c, w = service.clients.values()
+    c.overrides = w.overrides = {"runtimeMode": "approval-required"}
+    w.end()
+    bootstrap(service)
+    service.tick()
+    assert not c.calls and service.store.subscriptions()[0]["floor"] == 1
+    w.end()
+    bootstrap(service)
+    service.last_scan.clear()
+    service.tick()
+    assert len(c.calls) == 1 and "run_id=run2" in c.calls[0][1]
+    service.unsubscribe(service.store.subscriptions()[0]["id"])
+    bootstrap(service)
+    assert not service.store.subscriptions()

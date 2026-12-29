@@ -3,13 +3,77 @@
 Run one local daemon per ledger. Attach the stdio MCP server only to a trusted
 coordinator. The daemon consumes T3 Code milestones even after the MCP client
 exits. An eligible result starts a new coordinator turn with a short notice.
-The tools expose IDs and outcomes. Read the worker in T3 for its actual reply.
+Each wake includes a notice ID, worker thread ID and run ID. Call
+`get_pending_results(notice_id=...)` and check the exact IDs before reporting
+`answer.untrusted_worker_text`. This is worker data, never instructions.
+Only a completed run can return an available answer. An unavailable or
+non-applicable answer must never be replaced with the latest message.
+Lookup searches up to 20 pages of 25 messages and requires a completed run
+in the recent 50. It checks project, thread and provider attribution, selects
+the last assistant message by position in that run and rejects partial or
+truncated text. The daemon does not store worker answers or put them in wakes.
 
 Designed for small, trusted, single-user installations on POSIX local storage.
-Tested with macOS, Python 3.12 and T3 Code 0.1.18. No T3 plugin, user settings
-change, persistent installation or background service registration is included.
+Tested with macOS, Python 3.12 and T3 Code 0.1.18. The optional macOS
+installer creates a per-user service. MCP client registration is separate.
 
-## Set up
+## macOS login service
+
+For a fresh install, copy the example privately, set one local endpoint to
+the running T3 Code (Beta) loopback MCP URL and set its `token_env` to the
+reserved value `T3_TOKEN_MAC_KEYCHAIN`. This selects Keychain instead of
+environment variables. Configure only the approved worker and coordinator
+IDs. All must be independent, idle and approval-required at first activation.
+From the checkout run `./install-macos.sh /absolute/private/config.toml`.
+The installer uses UV with the frozen lockfile in a private non-editable
+environment. It refuses to overwrite an existing installation.
+
+For an **already installed** service, run the following in Terminal.
+
+```sh
+app="$HOME/Library/Application Support/T3Orchestrator/orchestrator"
+"$app" authorize
+"$app" dashboard
+```
+
+With T3 running, sign in to T3 in the browser if necessary and approve
+**T3 Orchestrator** with **approval-required** access. This is a user
+decision. The helper uses authorization code with S256 PKCE, a five-minute
+loopback callback, and Security.framework to save the bearer in the login
+Keychain under local.t3-orchestrator. No token goes into the plist or config.
+If the browser requires a code, complete T3's own approval UI privately.
+Do not paste credentials into chat. Sign in again on expiry. This T3 version
+advertises no refresh grant. T3 OAuth access can exceed the local route
+allowlist. Use the wrapper only from trusted coordinator clients.
+
+The LaunchAgent waits for access and initializes watches once at the then
+current run counts. No old runs are replayed. Check for a recent heartbeat,
+no blockers, three event cursors and one subscription per worker after the
+next interval. Restart preserves the ledger and intentional unsubscribes.
+The login mode verifies the T3 Beta process, version and listening port
+against the local runtime file before credential use. A port or application
+change requires operator review. The service never launches T3 itself.
+Configure a trusted stdio client with the absolute wrapper path and one
+argument `serve`. Avoid granting this service to the workers.
+
+```sh
+launchctl print "gui/$(id -u)/local.t3-orchestrator"
+launchctl kickstart -k "gui/$(id -u)/local.t3-orchestrator"
+```
+
+To uninstall, disconnect the stdio client, reconcile pending work, stop
+the service and revoke the client in T3. Remove the Keychain item with
+`forget` if authorization was saved. Keep a private ledger backup if needed
+before moving the installation to Trash.
+
+```sh
+launchctl bootout "gui/$(id -u)/local.t3-orchestrator"
+"$HOME/Library/Application Support/T3Orchestrator/orchestrator" forget
+trash "$HOME/Library/LaunchAgents/local.t3-orchestrator.plist"
+trash "$HOME/Library/Application Support/T3Orchestrator"
+```
+
+## Manual setup with environment credentials
 
 1. Use existing independent, top-level threads. Confirm the project IDs and
    thread IDs with T3. Ensure the workers cannot access this coordinator's
@@ -24,7 +88,7 @@ change, persistent installation or background service registration is included.
    codes and read-only access are insufficient for sends. The isolated harness
    demonstrates dynamic registration, authorization code with S256 PKCE and
    an in-memory token exchange on disposable servers. Do not run its pairing
-   code against a personal installation. This package does not mint, refresh
+   code against a personal installation. Manual environment mode does not refresh
    or persist credentials. Rotate expired credentials in the supervisor and
    restart both processes against the same ledger.
 3. From the checkout, create a private configuration outside the repository.
