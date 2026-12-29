@@ -102,6 +102,10 @@ class Ledger:
             "SELECT * FROM subscriptions WHERE state='active' ORDER BY worker,id"
         )
 
+    def notice(self, notice_id):
+        rows = self.rows("SELECT * FROM results WHERE id=?", notice_id)
+        return rows[0] if rows else None
+
     def pending(self):
         return self.rows(
             "SELECT * FROM results WHERE state IN ('pending','unknown','sending') ORDER BY created"

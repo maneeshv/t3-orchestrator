@@ -408,6 +408,14 @@ thread="{w["threadId"]}"
                 }
                 assert len(items) == 3 and all(i["state"] == "delivered" for i in items)
                 assert items[0]["outcome"] == "failed"
+                lookup = call("get_pending_results", notice_id=items[-1]["id"])
+                assert (
+                    lookup["notice"] == items[-1]
+                    and lookup["target"]["thread"] == worker.thread
+                )
+                assert call("get_pending_results", notice_id="absent") == {
+                    "notice": None
+                }
                 assert call("status")["healthy"]
                 assert not call("list_subscriptions")["result"]
                 print("PASS failure, exact run IDs, dedup and retirement", flush=True)

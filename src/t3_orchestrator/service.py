@@ -9,12 +9,24 @@ from t3_orchestrator.upstream import STREAMS, T3, Unavailable
 ENDED = {"completed", "failed", "cancelled", "interrupted", "rolled_back"}
 
 
+def pending_input(thread):
+    count = thread["pendingRequestCount"]
+    if type(count) is not int or count < 0:
+        raise Unavailable()
+    return bool(count or thread.get("pendingQuestionRequestIds"))
+
+
+def input_identity(thread, episode):
+    return digest(
+        "input", episode, sorted(thread.get("pendingQuestionRequestIds") or [])
+    )
+
+
 def idle(thread):
     return (
         thread.get("status") in {"idle", "completed"}
         and thread["activeRunId"] is None
-        and thread["pendingRequestCount"] == 0
-        and not thread.get("pendingQuestionRequestIds")
+        and not pending_input(thread)
         and not thread.get("pendingBackgroundTasks")
         and not thread.get("blockedOnThreadWait")
         and all(thread[k] is False for k in ("archived", "settled", "snoozed"))
@@ -147,7 +159,9 @@ class Service:
         s = self.store
         key = digest(sub["worker"], run, identity or "settlement")
         s.sql(
-            "INSERT OR IGNORE INTO results VALUES(?,?,?,?,'pending',NULL,?)",
+            """INSERT INTO results VALUES(?,?,?,?,'pending',NULL,?)
+               ON CONFLICT(id) DO UPDATE SET state='pending',created=excluded.created
+               WHERE results.state='resolved'""",
             (key, sub["worker"], run, outcome, time.time()),
         )
         s.sql("INSERT OR IGNORE INTO interests VALUES(?,?)", (key, sub["id"]))
@@ -159,7 +173,7 @@ class Service:
         t, runs = self.inspect(self.config.workers[worker])
         count = t["runCount"]
         first = min((r["ordinal"] for r in runs), default=count + 1)
-        pending = t["pendingRequestCount"]
+        pending = pending_input(t)
         active = t["activeRunId"]
         with s.db:
             s.block("read:" + worker)
@@ -171,9 +185,7 @@ class Service:
                 )
                 episode = existing[0]["identity"] if existing else uuid4().hex
                 s.sql("INSERT OR IGNORE INTO episodes VALUES(?,?)", (worker, episode))
-                identity = digest(
-                    "input", episode, sorted(t.get("pendingQuestionRequestIds") or [])
-                )
+                identity = input_identity(t, episode)
             else:
                 s.sql("DELETE FROM episodes WHERE worker=?", (worker,))
             s.block("input:" + worker, "pending input" if pending else None)
@@ -298,6 +310,22 @@ class Service:
         with s.db:
             s.sql("UPDATE settings SET heartbeat=?", (time.time(),))
 
+    def still_current(self, row, source):
+        if row["outcome"] == "closed":
+            return (source["archived"] or source["settled"]) and source.get(
+                "latestRunId"
+            ) == row["run"]
+        if row["outcome"] != "needs_input":
+            return True
+        if not pending_input(source) or source["activeRunId"] != row["run"]:
+            return False
+        episode = self.store.sql(
+            "SELECT identity FROM episodes WHERE worker=?", (row["worker"],)
+        ).fetchone()
+        return episode is not None and row["id"] == digest(
+            row["worker"], row["run"], input_identity(source, episode["identity"])
+        )
+
     def deliver(self):
         s = self.store
         # A missing source must not starve unrelated routes.
@@ -314,15 +342,13 @@ class Service:
                 continue
             try:
                 source, _ = self.inspect(self.config.workers[worker])
-                if row["outcome"] == "needs_input" and (
-                    not source["pendingRequestCount"]
-                    or source["activeRunId"] != row["run"]
-                ):
+                if not self.still_current(row, source):
                     with s.db:
                         s.sql(
                             "UPDATE results SET state='resolved' WHERE id=?",
                             (row["id"],),
                         )
+                        s.block("scan:" + worker, "snapshot required")
                     continue
                 break
             except Exception:
@@ -343,7 +369,7 @@ class Service:
             return
         with s.db:
             s.sql("UPDATE results SET state='sending' WHERE id=?", (row["id"],))
-        message = f"T3 notice {row['id']}: {row['worker']} {row['outcome']}. Check orchestration results. No action authorized."
+        message = f"T3 notice {row['id']}: {row['worker']} {row['outcome']}. Use get_pending_results with this notice_id. No action authorized."
         try:
             wake = self.clients[target.environment].send(
                 target, message, digest("wake", row["id"])

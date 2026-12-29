@@ -355,3 +355,74 @@ def test_crash_at_external_boundary(service):
     with operation(restarted):
         restarted.tick()
     assert restarted.store.pending()[0]["state"] == "unknown"
+
+
+def test_delivered_notice_lookup_beyond_window(service):
+    c, w = service.clients.values()
+    service.subscribe("owner")
+    for _ in range(51):
+        w.end()
+        service.last_scan.clear()
+        service.tick()
+    notice = c.calls[0][1].split()[2].removesuffix(":")
+    reopened = Ledger(service.store.path, service.config)
+    assert notice not in {r["id"] for r in reopened.dashboard(1)["recent"]}
+    assert not reopened.pending()
+    assert reopened.notice(notice)["run"] == "run1"
+    assert reopened.notice("absent") is None
+
+
+@pytest.mark.parametrize("scan_before_delivery", [True, False])
+def test_superseded_question(service, scan_before_delivery):
+    c, w = service.clients.values()
+    service.subscribe("owner")
+    c.overrides = {"status": "running"}
+    w.overrides = {
+        "activeRunId": "r",
+        "pendingRequestCount": 1,
+        "pendingQuestionRequestIds": ["A"],
+    }
+    service.tick()
+    old = service.store.pending()[0]["id"]
+    w.overrides["pendingQuestionRequestIds"] = ["B"]
+    if scan_before_delivery:
+        service.last_scan.clear()
+        service.tick()
+    c.overrides = {}
+    service.tick()
+    service.tick()
+    service.tick()
+    assert len(c.calls) == 1 and old not in c.calls[0][1]
+    assert service.store.notice(old)["state"] == "resolved"
+
+
+@pytest.mark.parametrize("flag", ["archived", "settled"])
+def test_reopened_before_delivery(service, flag):
+    c, w = service.clients.values()
+    service.subscribe("owner")
+    c.overrides = {"status": "running"}
+    w.overrides = {flag: True, "latestRunId": "r"}
+    service.tick()
+    old = service.store.pending()[0]["id"]
+    w.overrides[flag] = False
+    c.overrides = {}
+    service.tick()
+    assert not c.calls and not service.store.pending()
+    assert service.store.notice(old)["state"] == "resolved"
+    w.overrides[flag] = True
+    service.last_scan.clear()
+    service.tick()
+    assert len(c.calls) == 1
+
+
+def test_question_ids_override_zero_count(service):
+    c, w = service.clients.values()
+    service.subscribe("owner")
+    w.overrides = {
+        "activeRunId": "r",
+        "pendingRequestCount": 0,
+        "pendingQuestionRequestIds": ["A"],
+    }
+    service.tick()
+    assert not service.store.status(1)["healthy"]
+    assert len(c.calls) == 1 and "needs_input" in c.calls[0][1]

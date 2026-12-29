@@ -70,7 +70,7 @@ No secrets belong in client settings. Never run two ledgers for one route.
 | send_and_notify | `worker`, `message`, unique non-secret `request_id`. Starts a worker follow-up and watches its returned run. Repeat the identical request ID and message after a lost response. A changed message conflicts. |
 | unsubscribe_thread | `subscription` ID. Cancels that interest and unsent notices with no remaining interest. Never interrupts a run or retracts an accepted message. |
 | list_subscriptions | Active per-run and ongoing watches with registration floors and snapshot checkpoints. |
-| get_pending_results | Unsent or uncertain notices, last 50 results and assignments, and worker routing IDs. Match the notice ID to the result and use its run ID for a scoped T3 read. |
+| get_pending_results | With no arguments, list outstanding notices, the latest 50 results and assignments, and worker routing IDs. Pass `notice_id` from a wake to retrieve that exact ledger entry and its target, even outside the recent window. A missing ID returns `{"notice":null}`. Use the run ID for a scoped T3 read. |
 | list_blockers | Input, scope, connectivity, delivery, gap and reconciliation state. |
 | status | Last completed tick (Unix seconds), stream cursors, result counts and blockers. Healthy means a recent tick with no blockers. A stopped daemon can look fresh for up to max(30 seconds, 3 intervals). |
 
@@ -149,9 +149,14 @@ T3 version until its queue semantics are reverified.
   Compare T3 history manually and acknowledge reviewed gap or history
   blockers with `resolve BLOCKER --abandon`. Unsubscribe a missing exact run
   after review. Only the latest 50 runs per worker are available for recovery.
-  A larger gap can lose notices. Active input is reconstructed from snapshots.
+  A larger gap can lose notices. Already recorded notices remain available
+  by ID for the lifetime of the ledger. Active input is reconstructed from snapshots.
   Requests resolved entirely between scans may be suppressed. Multiple
   approvals without distinct IDs during a continuous pending period coalesce.
+  Question IDs count as input even if the reported request count is zero.
+  Before a wake, the daemon rechecks the active run and question IDs or
+  the closed state and latest run. Superseded notices become resolved and
+  trigger another scan. A change after this check can still race delivery.
   Archived or settled state is inferred from snapshots. Inaccessible or
   deleted threads remain blocked. T3 has no general closed event here.
 * Wake receipts are deduplicated across overlapping subscriptions and

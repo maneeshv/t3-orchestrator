@@ -81,8 +81,16 @@ def serve(service):
         return store.rows("SELECT * FROM blockers ORDER BY since")
 
     @mcp.tool()
-    def get_pending_results() -> dict[str, object]:
-        """Unsent and ambiguous notices plus recent receipts, including accepted wakes."""
+    def get_pending_results(notice_id: Id | None = None) -> dict[str, object]:
+        """Look up one notice by ID, or list pending notices and recent receipts."""
+        if notice_id is not None:
+            notice = store.notice(notice_id)
+            if notice is None:
+                return {"notice": None}
+            return {
+                "notice": notice,
+                "target": service.config.workers[notice["worker"]].model_dump(),
+            }
         view = store.dashboard(service.config.interval)
         return {
             **{k: view[k] for k in ("pending", "recent", "assignments")},
